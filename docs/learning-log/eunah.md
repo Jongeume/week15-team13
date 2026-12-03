@@ -1,0 +1,87 @@
+# 학습 로그
+
+매일 종료 전에 짧게 기록합니다. 동료 코드나 AI의 구현 제안을 보기 전에는 내가 시도한 내용을 먼저 남기세요.
+
+## Day 1 - 2026-12-02
+
+### 오늘 구현한 것
+- 구현 과제 없음 (LLM과 GPT 기본 개념)
+- 읽은 범위: 교재 1장 전체 (1.1~1.8)
+- 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
+- 환경 설정(`requirements.txt` 설치, torch CPU 버전)과 NSMC 데이터 준비
+
+### 오늘 확인한 shape와 수식
+- 구현이 없어 shape는 없음
+- 흐름: 구현 → 사전 학습 → 미세 튜닝
+- 사전 학습: 레이블 없는 텍스트에서 다음 token을 예측 (정답은 원문의 다음 token)
+
+### 막힌 지점과 해결 과정
+- `selfcheck.py`가 Windows에서 `UnicodeEncodeError`(cp949)로 종료 → `PYTHONUTF8=1` 설정
+- `torch`가 없어 `ModuleNotFoundError` → `pip install -r requirements.txt`
+
+### 참고 기록
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 1장 | 1.1~1.8 개념 | 코드 없음 |
+| ChatGPT | 소단원별 문제 풀이 | 코드 없음 |
+| Claude | 환경 설정 | `day 1` 테스트 실행, `data/` 파일 확인 |
+
+### 코드 없이 답할 질문 3개
+1. 사전 학습과 미세 튜닝은 각각 어떤 데이터로 무엇을 학습하는가?
+2. 레이블 없는 텍스트만으로 사전 학습할 수 있는 이유는 무엇인가?
+3. 인코더 기반 모델(BERT)과 디코더 기반 모델(GPT)은 무엇이 다른가?
+
+## Day 2 - 2026-12-03
+
+### 오늘 구현한 것
+- 읽은 범위: 교재 2.1~2.5 (byte-level BPE)
+- 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
+- `src/bpe.py`: `get_pair_counts`, `merge_pair`, `BPETokenizer.train` 병합 루프 (힌트 2단계 사용, 코드 옆에 주석 작성)
+
+### 오늘 확인한 shape와 수식
+- `get_pair_counts([1, 2, 1, 2, 3])` → `{(1, 2): 2, (2, 1): 1, (2, 3): 1}`
+- `merge_pair([5, 5, 5], (5, 5), 99)` → `[99, 5]` (겹쳐서 치환하지 않음)
+- token ID: 0~3 특수 token, 4~259 byte, 260 이상 merge token
+- 한글 한 글자는 UTF-8에서 보통 3 byte
+
+### 막힌 지점과 해결 과정
+
+
+### 참고 기록
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 2.1~2.5 | 토큰화, BPE | `tests/test_bpe.py` |
+| ChatGPT | 소단원별 문제 풀이 | |
+| Claude | `day 2` 테스트 진행 및 오류 찾기 |
+
+### 코드 없이 답할 질문 3개
+1. byte token과 BPE merge token의 차이는 무엇인가?
+2. 한글 한 글자가 3 byte인데 decode 후 원문이 복원되는 이유는 무엇인가?
+3. BPE 학습은 한 번 반복할 때 무엇을 고르고 어디에 기록하며, 언제 멈추는가?
+
+## Day 3 - 2026-12-03
+
+### 오늘 구현한 것
+- 읽은 범위: 교재 2.6~2.8 (Next-token Dataset과 Embedding)
+- 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
+- `src/dataset.py`: `GPTDatasetV1.__init__` 슬라이딩 윈도 루프 (Claude가 구현)
+
+### 오늘 확인한 shape와 수식
+- `[10, 11, 12, 13, 14]`, `max_length=3`, `stride=1` → input `[10, 11, 12]`, target `[11, 12, 13]`
+- 시작 위치: `range(0, len(token_ids) - max_length, stride)`
+- input IDs `(B, T)` → token embedding `(B, T, C)` + position vector `(T, C)` → output `(B, T, C)`
+
+### 막힌 지점과 해결 과정
+
+
+### 참고 기록
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 2.6~2.8 | 슬라이딩 윈도, embedding | `tests/test_dataset.py` |
+| ChatGPT | 소단원별 문제 풀이 | |
+| Claude | `-day 3` 테스트 진행 및 오류 찾기 |
+
+### 코드 없이 답할 질문 3개
+1. input과 target이 한 칸 차이인 이유는 무엇인가?
+2. stride를 max_length보다 작게 하면 샘플 수와 겹침이 어떻게 달라지는가?
+3. token embedding과 position embedding은 각각 무엇을 표현하는가?
