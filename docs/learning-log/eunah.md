@@ -85,3 +85,33 @@
 1. input과 target이 한 칸 차이인 이유는 무엇인가?
 2. stride를 max_length보다 작게 하면 샘플 수와 겹침이 어떻게 달라지는가?
 3. token embedding과 position embedding은 각각 무엇을 표현하는가?
+
+## Day 4 - 2026-12-04
+
+### 오늘 구현한 것
+- 읽은 범위: 교재 3.1~3.4, 3.5.1 (Single-head scaled dot-product attention)
+- 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
+- `src/attention_practice.py`: `scaled_dot_product_attention` (Claude가 구현, 코드 옆에 주석 작성)
+
+### 오늘 확인한 shape와 수식
+- `queries`, `keys`, `values`: `(B, T, D)`
+- `attn_scores = queries @ keys.transpose(-2, -1)` → `(B, T, T)`
+- `attn_weights = softmax(mask(attn_scores) / sqrt(D), dim=-1)` → `(B, T, T)`, 각 행의 합은 1
+- `context_vec = attn_weights @ values` → `(B, T, D)`
+- causal mask: `torch.triu(..., diagonal=1)`, `True`인 칸(미래 위치)을 가림
+- dropout은 가중합에 쓰는 weight에만 적용하고, 반환하는 `attn_weights`는 dropout 전 값
+
+### 막힌 지점과 해결 과정
+- 가릴 위치를 음의 무한대로 처리하는지 확인 → `float("-inf")`로 채움. `exp(-inf) = 0`이라 softmax 후 weight가 0이 되고, 0으로 채우면 `exp(0) = 1`이라 미래 정보가 샘
+
+### 참고 기록
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 3.1~3.4, 3.5.1 | attention score, weight, context vector, causal mask | `tests/test_attention_practice.py` |
+| ChatGPT | 소단원별 문제 풀이, Causal Mask 시각화 | |
+| Claude | attention 함수 구현, `-inf` 처리 질문 | `tests/test_attention_practice.py` 10개 통과, `selfcheck.py --day 4` |
+
+### 코드 없이 답할 질문 3개
+1. attention score의 (i, j)는 무엇을 뜻하는가?
+2. score를 sqrt(head_dim)으로 나누는 이유는 무엇인가?
+3. causal mask의 대각선을 가리면 안 되는 이유는 무엇인가?
