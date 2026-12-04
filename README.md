@@ -1,406 +1,290 @@
-# LLM 추론 최적화: KV Cache의 내부 동작과 성능 분석
+# 13팀 - Causal Attention의 마스킹 방식 비교와 FlashAttention을 통한 최적화
 
-## 1. 개요
-
-대규모 언어 모델(LLM)은 Autoregressive 방식으로 다음 Token을 하나씩 생성합니다.
-
-이 과정에서 Transformer는 이전 Token들의 정보를 활용해 새로운 Token을 예측합니다. 하지만 새로운 Token을 생성할 때마다 이전 Token의 Key와 Value를 반복해서 계산하면 불필요한 연산이 발생합니다.
-
-본 발표에서는 이러한 문제를 해결하는 **KV Cache(Key-Value Cache)의 내부 동작 원리와 성능 최적화 효과**를 분석합니다.
-
-단순히 캐싱을 적용하는 것에서 끝나지 않고, Attention 계산 과정에서 어떤 연산을 재사용할 수 있는지, 캐시가 메모리를 얼마나 사용하는지, 입력 길이에 따라 성능 차이가 어떻게 달라지는지를 살펴봅니다.
-
-### 학습 및 분석 목표
-
-- Autoregressive 추론의 Prefill과 Decoding 과정 이해
-- Self-Attention에서 Query, Key, Value가 생성되는 과정 분석
-- KV Cache의 저장 및 재사용 원리 이해
-- KV Cache 적용 전후의 연산량과 메모리 사용량 비교
-- Context Length에 따른 추론 성능 변화 분석
+- 주제: 미래 Token을 차단하는 Causal Mask의 동작 원리와 구현 방식 비교
+- 핵심 질문: **미래 Token을 차단하는 방법은 어떻게 다르며, Attention 연산을 더 효율적으로 만들 수 있을까?**
+- 비교 대상: Additive Masking · Boolean Masking · FlashAttention
 
 ---
 
-## 2. 문제 제기: Autoregressive 추론의 중복 연산
+## 1. 전체 흐름
 
-### 2.1 Autoregressive 생성 과정
-
-LLM은 이전까지 생성된 Token을 바탕으로 다음 Token을 예측합니다.
-
-**[그림 1] Autoregressive Token 생성 과정**
+![Causal Attention 전체 흐름](docs/images/causal-attention-flow.svg)
 
 ```mermaid
-flowchart TD
-    A["입력: I like"] --> B["다음 Token 예측"]
-    B --> C["I like AI"]
-    C --> D["다음 Token 예측"]
-    D --> E["I like AI models"]
-    E --> F["다음 Token 예측"]
-    F --> G["I like AI models."]
+flowchart LR
+    X["입력 Token"] --> QKV["Q, K, V 생성"]
+    QKV --> SCORE["Attention Score 계산"]
+    SCORE --> MASK["Causal Mask 적용"]
+    MASK --> SOFTMAX["Softmax"]
+    SOFTMAX --> WEIGHT["Attention Weight"]
+    WEIGHT --> OUT["Value와 가중합"]
+    
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef process fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef mask fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+    
+    class X,QKV input
+    class SCORE,SOFTMAX,WEIGHT process
+    class MASK mask
+    class OUT output
 ```
 
-생성 단계가 반복될수록 모델이 참고해야 하는 이전 문맥의 길이도 증가합니다.
+- Q(Query): 현재 Token이 참고할 정보를 찾기 위한 기준
+- K(Key): 각 Token이 가진 정보를 비교하기 위한 기준
+- V(Value): 실제로 전달할 정보
+- Attention Score: Query와 Key의 유사도를 계산한 점수
+- Causal Mask: 현재 Token이 미래 Token을 참고하지 못하도록 차단
+- Attention Weight: Softmax를 통해 정규화한 참고 비율
 
-### 2.2 반복 계산 문제
+**핵심 흐름**
 
-KV Cache가 없다면 이전 Token들의 Key와 Value 표현을 다음 생성 단계에서도 다시 계산하게 됩니다.
-
-**[그림 2] KV Cache 미사용 시 반복 계산**
-
-```mermaid
-flowchart TD
-    A["1번째 생성"] --> B["Token 1의 K, V 계산"]
-    B --> C["2번째 생성"]
-    C --> D["Token 1, 2의 K, V 재계산"]
-    D --> E["3번째 생성"]
-    E --> F["Token 1, 2, 3의 K, V 재계산"]
-    F --> G["4번째 생성"]
-    G --> H["Token 1, 2, 3, 4의 K, V 재계산"]
-```
-
-이러한 방식은 이전 단계에서 이미 계산한 결과를 반복해서 생성한다는 문제가 있습니다.
-
-### 핵심 질문
-
-- 이전 Token의 Key와 Value는 왜 다시 계산하지 않아도 되는가?
-- KV Cache는 Attention의 어떤 연산 결과를 저장하는가?
-- 캐시를 적용하면 연산량과 메모리 사용량은 어떻게 달라지는가?
-- 긴 문장을 생성할수록 KV Cache의 효과가 커지는가?
+`Q, K, V → Attention Score → Causal Mask → Softmax → Attention Weight → Output`
 
 ---
 
-## 3. Transformer Attention의 내부 계산
+## 2. Causal Attention이 필요한 이유
 
-### 3.1 Query, Key, Value 생성
+일반적인 Self-Attention은 입력된 모든 Token을 서로 참고할 수 있다.
 
-Self-Attention은 입력 표현을 Query, Key, Value 세 가지 벡터로 변환합니다.
+하지만 GPT와 같은 Autoregressive 언어 모델은 다음 Token을 예측하는 방식으로 동작한다.
 
-\[
-Q=XW_Q,\quad K=XW_K,\quad V=XW_V
-\]
+이때 현재 Token이 미래 Token의 정보를 참고하면 정답을 미리 보는 문제가 발생한다.
 
-- Query: 현재 Token이 참고하려는 정보
-- Key: 각 Token이 가지고 있는 정보의 특징
-- Value: Attention을 통해 전달할 실제 정보
+따라서 **현재 Token은 자신보다 뒤에 있는 Token을 참고할 수 없도록 제한해야 한다.**
 
-**[그림 3] Query, Key, Value 생성 구조**
+### 2.1 Causal Mask의 동작
 
-```mermaid
-flowchart TD
-    A["입력 표현 X"] --> B["Query Projection"]
-    A --> C["Key Projection"]
-    A --> D["Value Projection"]
-    B --> E["Q"]
-    C --> F["K"]
-    D --> G["V"]
-    E --> H["Attention"]
-    F --> H
-    G --> H
-    H --> I["Attention Output"]
-```
+예를 들어 다음과 같은 4개의 Token이 있다고 가정한다.
 
-### 3.2 Scaled Dot-Product Attention
+`[나는, 오늘, 학교에, 간다]`
 
-Attention은 Query와 Key의 유사도를 계산하고, 그 결과를 이용해 Value를 가중합합니다.
+각 Token이 참고할 수 있는 범위는 다음과 같다.
 
-\[
-Attention(Q,K,V)=
-softmax\left(\frac{QK^T}{\sqrt{d_k}}\right)V
-\]
-
-여기서 \(d_k\)는 Key 벡터의 차원입니다.
-
-계산 과정은 다음과 같습니다.
-
-1. Query와 Key의 내적을 계산합니다.
-2. Key 차원의 제곱근으로 나누어 Scaling합니다.
-3. Softmax를 적용하여 Attention Weight를 계산합니다.
-4. Attention Weight와 Value를 곱해 결과를 생성합니다.
-
-### 3.3 Causal Attention과 KV 재사용
-
-GPT는 미래 Token을 참조하지 못하도록 Causal Mask를 사용합니다.
-
-따라서 이미 처리한 과거 Token의 Key와 Value는 새로운 Token이 생성되더라도 다시 계산할 필요가 없습니다.
-
-이러한 특성이 KV Cache를 사용할 수 있는 근거입니다.
-
----
-
-## 4. KV Cache의 내부 동작 원리
-
-### 4.1 KV Cache의 구조
-
-KV Cache는 각 Transformer Layer에서 계산된 과거 Token의 Key와 Value를 저장합니다.
-
-현재 시점의 과거 캐시를 \(K_{past}\), \(V_{past}\)라고 하면 새로운 Token의 Key와 Value를 추가합니다.
-
-\[
-K_{cache}=concat(K_{past},k_t)
-\]
-
-\[
-V_{cache}=concat(V_{past},v_t)
-\]
-
-이후 Attention은 새 Query와 캐시에 저장된 Key, Value를 사용합니다.
-
-\[
-Attention(q_t,K_{cache},V_{cache})
-\]
-
-### 4.2 KV Cache 적용 과정
-
-**[그림 4] KV Cache의 데이터 흐름**
-
-```mermaid
-flowchart TD
-    A["Prompt 입력"] --> B["Prefill"]
-    B --> C["전체 입력의 K, V 계산"]
-    C --> D["KV Cache 저장"]
-    D --> E["새로운 Token 입력"]
-    E --> F["새 Token의 Q, K, V 계산"]
-    F --> G["기존 Cache에 K, V 추가"]
-    G --> H["새 Query와 전체 Cache로 Attention 계산"]
-    H --> I["다음 Token 생성"]
-    I --> E
-```
-
-핵심은 과거 Token의 Key와 Value Projection 결과를 재사용한다는 것입니다.
-
-새로운 Token에 대해서는 Q, K, V를 계산하지만, 이전 Token의 K와 V는 다시 Projection하지 않습니다.
-
-### 4.3 Prefill과 Decoding
-
-LLM 추론은 크게 두 단계로 나눌 수 있습니다.
-
-**[그림 5] Prefill과 Decoding 비교**
-
-```mermaid
-flowchart TD
-    A["Prompt 입력"] --> B["Prefill 단계"]
-    B --> C["전체 Prompt 병렬 처리"]
-    C --> D["초기 KV Cache 생성"]
-    D --> E["Decoding 단계"]
-    E --> F["새 Token의 K, V 계산"]
-    F --> G["KV Cache 업데이트"]
-    G --> H["Attention 및 다음 Token 예측"]
-    H --> E
-```
-
-| 구분 | Prefill | Decoding |
-|---|---|---|
-| 입력 | 전체 Prompt | 새로 생성할 Token |
-| 처리 방식 | 여러 Token 병렬 처리 | Token 순차 생성 |
-| 주요 작업 | 초기 K, V 계산 및 캐시 생성 | 기존 Cache 재사용 |
-| 특징 | 초기 입력 처리 | 반복적인 다음 Token 예측 |
-
----
-
-## 5. 연산량 및 메모리 사용량 분석
-
-### 5.1 KV Cache 적용 전후의 연산 차이
-
-KV Cache가 없다면 생성 단계마다 과거 Token의 Key와 Value Projection을 반복 계산합니다.
-
-KV Cache를 사용하면 과거 Token의 K, V Projection을 재사용하고 새로운 Token에 대해서만 계산합니다.
-
-| 구분 | KV Cache 미사용 | KV Cache 사용 |
-|---|---|---|
-| 과거 K, V Projection | 반복 계산 | 재사용 |
-| 현재 Token K, V | 계산 | 계산 |
-| Attention 대상 | 전체 문맥 | 전체 캐시 |
-| 메모리 사용량 | 상대적으로 적음 | 캐시 저장 공간 필요 |
-| 중복 Projection 연산 | 발생 | 감소 |
-
-주의할 점은 KV Cache를 사용해도 Attention 자체가 없어지는 것은 아니라는 것입니다. 새 Query는 여전히 과거 전체 Key와 Value를 참고합니다.
-
-### 5.2 연산량의 차이
-
-Prompt 길이를 \(P\), 생성 Token 수를 \(G\)라고 가정합니다.
-
-KV Cache를 사용하지 않을 때 과거 Token의 K, V Projection을 반복 계산하는 양은 다음과 같이 증가합니다.
-
-\[
-P+(P+1)+\cdots+(P+G-1)
-\]
-
-이를 정리하면 다음과 같습니다.
-
-\[
-GP+\frac{G(G-1)}{2}
-\]
-
-KV Cache를 사용하면 과거 Token의 K, V Projection은 재사용하고 새로운 Token의 Projection만 계산합니다.
-
-\[
-P+G
-\]
-
-위 식은 Token별 Projection 작업량을 단순화한 비교입니다. 전체 Transformer 연산량이나 Attention 연산량 자체를 의미하지는 않습니다.
-
-### 5.3 KV Cache 메모리 계산
-
-KV Cache는 Token이 생성될수록 저장 공간이 증가합니다.
-
-다음과 같은 변수를 사용합니다.
-
-- \(B\): Batch Size
-- \(L\): Transformer Layer 수
-- \(H_{kv}\): Key/Value Head 수
-- \(D_h\): Head Dimension
-- \(T\): 현재까지 처리한 Token 수
-- \(S\): 데이터 타입의 Byte 크기
-
-KV Cache 메모리 사용량은 다음과 같이 계산할 수 있습니다.
-
-\[
-M=2 \times B \times L \times H_{kv}
-\times T \times D_h \times S
-\]
-
-앞의 2는 Key와 Value 두 종류를 저장하기 때문에 사용합니다.
-
-**[그림 6] Context Length에 따른 KV Cache 메모리 증가**
-
-```mermaid
-xychart-beta
-    title "KV Cache Memory Growth"
-    x-axis "Context Length" [128, 256, 512, 1024]
-    y-axis "Relative Memory" 0 --> 1024
-    line [128, 256, 512, 1024]
-```
-
-위 그래프는 다른 조건을 동일하게 유지했을 때 Context Length에 비례하여 캐시 메모리가 증가하는 이론적 관계를 나타냅니다. 실제 측정 결과가 아닙니다.
-
-메모리 사용량은 다음 요인에 영향을 받습니다.
-
-- Batch Size 증가
-- Layer 수 증가
-- KV Head 수 증가
-- Context Length 증가
-- 데이터 타입의 Byte 크기 증가
-
----
-
-## 6. 실험 및 성능 검증
-
-### 6.1 실험 목적
-
-KV Cache 적용 여부에 따라 추론 속도와 메모리 사용량이 어떻게 달라지는지 측정합니다.
-
-### 6.2 실험 조건
-
-| 항목 | 실험 조건 |
-|---|---|
-| 모델 | 동일한 GPT 모델 |
-| 모델 가중치 | 동일한 Checkpoint |
-| 입력 데이터 | 동일한 Prompt |
-| 생성 Token 수 | 동일하게 설정 |
-| Batch Size | 동일하게 설정 |
-| 비교 방식 | KV Cache 사용 / 미사용 |
-| 측정 항목 | 추론 시간, Token 생성 속도, 메모리 사용량 |
-
-실험에서는 Cache 적용 여부 외의 조건을 동일하게 유지해야 합니다.
-
-### 6.3 측정 지표
-
-**① Total Generation Time**
-
-전체 Token을 생성하는 데 걸린 시간입니다.
-
-**② Time to First Token(TTFT)**
-
-Prompt 입력 후 첫 번째 Token이 생성될 때까지 걸리는 시간입니다.
-
-**③ Inter-Token Latency(ITL)**
-
-연속된 Token 사이의 생성 지연 시간입니다.
-
-**④ Tokens Per Second(TPS)**
-
-초당 생성한 Token 수입니다.
-
-**⑤ Peak Memory Usage**
-
-추론 중 사용한 최대 메모리입니다.
-
-### 6.4 Context Length에 따른 비교
-
-Prompt 길이를 다르게 설정하고 KV Cache 적용 전후의 성능을 비교합니다.
-
-| Prompt 길이 | Cache 미사용 시간 | Cache 사용 시간 | Cache 미사용 메모리 | Cache 사용 메모리 |
+| Query | 나는 | 오늘 | 학교에 | 간다 |
 |---|---:|---:|---:|---:|
-| 128 | 측정값 | 측정값 | 측정값 | 측정값 |
-| 256 | 측정값 | 측정값 | 측정값 | 측정값 |
-| 512 | 측정값 | 측정값 | 측정값 | 측정값 |
-| 1024 | 측정값 | 측정값 | 측정값 | 측정값 |
+| 나는 | O | X | X | X |
+| 오늘 | O | O | X | X |
+| 학교에 | O | O | O | X |
+| 간다 | O | O | O | O |
 
-실제 실험 환경에서 지원하는 최대 입력 길이에 맞춰 조정합니다.
+- O: 참고 가능
+- X: 참고 불가능
 
-### 6.5 결과 분석
+```text
+          Key
+          1  2  3  4
+Query  1 [O  X  X  X]
+       2 [O  O  X  X]
+       3 [O  O  O  X]
+       4 [O  O  O  O]
+```
 
-실험 결과를 바탕으로 다음 내용을 분석합니다.
-
-- Prompt 길이가 증가할수록 KV Cache의 성능 차이는 어떻게 달라지는가?
-- KV Cache를 사용하면 메모리 사용량은 얼마나 증가하는가?
-- 생성 속도 개선과 메모리 사용량 증가 사이에는 어떤 관계가 있는가?
-- 짧은 입력과 긴 입력에서 Cache의 효율성은 동일한가?
-
-**[그림 7] 실험 결과 그래프 삽입 위치**
-
-실제 측정이 끝난 뒤 다음 그래프를 추가합니다.
-
-- Context Length별 추론 시간 비교
-- Context Length별 Peak Memory 비교
-- Cache 적용 전후의 Tokens Per Second 비교
+- 대각선 아래쪽과 대각선은 참고할 수 있다.
+- 대각선 위쪽은 미래 Token이므로 차단한다.
+- 이를 통해 각 위치에서 과거와 현재 정보만 사용하도록 만든다.
 
 ---
 
-## 7. KV Cache의 한계와 개선 방향
+## 3. 마스킹 방식 비교
 
-### 7.1 메모리 사용량 증가
+Causal Mask는 미래 Token을 차단한다는 목적은 같지만, 구현 과정에서 마스크를 표현하고 적용하는 방식에는 차이가 있다.
 
-KV Cache는 과거 Token의 K, V를 계속 저장하므로 문맥이 길어질수록 메모리 사용량이 증가합니다.
+### 3.1 Additive Masking — -∞를 더하는 방식
 
-특히 Batch Size와 Layer 수가 큰 모델에서는 캐시가 메모리 병목이 될 수 있습니다.
+**핵심**
 
-### 7.2 Cache Offloading
+- 미래 Token에 해당하는 Attention Score에 음의 무한대(-∞)를 더한다.
+- Softmax 이전에 적용한다.
+- Softmax에서 -∞에 해당하는 값은 0이 된다.
 
-KV Cache의 일부를 GPU가 아닌 CPU 메모리에 저장하는 방식입니다.
+```mermaid
+flowchart LR
+    A["Attention Score"] --> B["미래 위치에 -∞ 적용"]
+    B --> C["Softmax"]
+    C --> D["미래 위치의 Weight = 0"]
+    
+    classDef normal fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef mask fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef result fill:#dcfce7,stroke:#16a34a,color:#14532d
+    
+    class A normal
+    class B mask
+    class C,D result
+```
 
-GPU 메모리 부족 문제를 완화할 수 있지만 CPU와 GPU 사이의 데이터 이동 비용이 발생합니다.
+예시:
 
-### 7.3 Multi-Query Attention(MQA)
+```text
+Mask 적용 전
+[2.0, 1.5, 3.0, 2.5]
 
-여러 Query Head가 하나의 Key Head와 Value Head를 공유하도록 설계하는 방식입니다.
+Mask 적용 후
+[2.0, 1.5, -∞, -∞]
 
-KV Head 수를 줄여 캐시 메모리 사용량을 감소시킬 수 있습니다.
+Softmax 결과
+[0.62, 0.38, 0, 0]
+```
 
-### 7.4 Grouped-Query Attention(GQA)
+- 미래 Token의 Attention Weight가 0이 된다.
+- 따라서 현재 Token은 미래 Token의 정보를 참고하지 않는다.
 
-Query Head를 여러 그룹으로 나누고 각 그룹이 Key와 Value Head를 공유하도록 구성합니다.
+### 3.2 Boolean Masking — True / False로 구분하는 방식
 
-MHA와 MQA 사이의 구조를 통해 추론 효율성과 모델 표현력을 절충할 수 있습니다.
+**핵심**
+
+- Boolean 값으로 참고할 위치와 차단할 위치를 구분한다.
+- True와 False의 의미는 사용하는 API에 따라 달라질 수 있다.
+- 내부적으로는 -∞를 더하는 방식이나 이에 상응하는 연산으로 처리될 수 있다.
+
+예시:
+
+```text
+참고 가능 = True
+참고 불가 = False
+
+[True,  True,  False, False]
+```
+
+```mermaid
+flowchart LR
+    A["Boolean Mask"] --> B["참고 가능 / 불가능 구분"]
+    B --> C["Attention 연산에 적용"]
+    C --> D["미래 Token 차단"]
+    
+    classDef normal fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef process fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef result fill:#dcfce7,stroke:#16a34a,color:#14532d
+    
+    class A normal
+    class B,C process
+    class D result
+```
+
+- 마스크를 Boolean 값으로 표현하기 때문에 차단할 위치를 직관적으로 구분할 수 있다.
+- 다만 Boolean Mask와 Additive Masking은 완전히 다른 수학적 알고리즘이 아니다.
+- 동일한 차단 규칙을 표현하는 방식이 다르며, 실제 계산 결과는 같아야 한다.
+
+### 3.3 방식 비교
+
+| 비교 항목 | Additive Masking | Boolean Masking |
+|---|---|---|
+| 표현 방식 | 0 또는 -∞ | True 또는 False |
+| 적용 목적 | 미래 Score 차단 | 참고 위치 구분 |
+| 적용 위치 | Softmax 이전 | Attention 연산 내부 |
+| 결과 | 미래 Weight = 0 | 미래 Weight = 0 |
+| 특징 | 수학적 원리가 명확함 | 마스크 표현이 직관적 |
+
+**핵심 결론**
+
+두 방식은 동일한 Causal Mask 규칙을 구현할 수 있다. 따라서 어느 방식이 무조건 더 빠르다고 단정할 수 없으며, 실제 성능은 프레임워크와 연산 커널의 구현에 따라 달라진다.
 
 ---
 
-## 8. 결론
+## 4. FlashAttention — Attention 연산 최적화
 
-KV Cache는 Autoregressive 추론 과정에서 반복적으로 발생하는 과거 Key와 Value Projection 연산을 줄이기 위한 최적화 기법입니다.
+기존 Attention은 Attention Score와 Attention Weight 등의 중간 행렬을 계산하고 GPU 메모리에 저장하는 과정에서 메모리 접근 비용이 발생한다.
 
-Causal Attention의 특성을 이용해 이미 계산된 과거 K, V를 저장하고 재사용함으로써 불필요한 계산을 줄입니다.
+FlashAttention은 이러한 메모리 접근을 줄이기 위해 Attention을 작은 블록 단위로 나누어 계산한다.
 
-그러나 캐시를 저장하기 위한 추가 메모리가 필요하며, 문맥 길이와 Batch Size가 증가할수록 메모리 부담도 커집니다.
+### 4.1 기존 Attention과 FlashAttention
 
-따라서 LLM 추론 최적화에서는 단순히 연산량을 줄이는 것뿐 아니라 메모리 사용량, 데이터 이동, 생성 지연 시간까지 함께 고려해야 합니다.
+```mermaid
+flowchart TB
+    subgraph A["기존 Attention"]
+        A1["전체 Attention Score 계산"]
+        A2["중간 행렬 저장"]
+        A3["Softmax 및 Weight 계산"]
+        A1 --> A2 --> A3
+    end
+    
+    subgraph B["FlashAttention"]
+        B1["Q, K, V를 작은 블록으로 분할"]
+        B2["블록 단위 Attention 계산"]
+        B3["Online Softmax로 결과 누적"]
+        B1 --> B2 --> B3
+    end
+    
+    classDef old fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef fast fill:#dcfce7,stroke:#16a34a,color:#14532d
+    
+    class A1,A2,A3 old
+    class B1,B2,B3 fast
+```
 
-**핵심 결론: KV Cache는 연산 재사용을 통해 Autoregressive 추론을 최적화하지만, 성능 개선은 메모리 비용과 함께 평가해야 합니다.**
+| 비교 | 기존 Attention | FlashAttention |
+|---|---|---|
+| 계산 방식 | 전체 행렬 중심 | 블록 단위 계산 |
+| 중간 행렬 | GPU 메모리에 저장 | 전체 행렬을 저장하지 않음 |
+| 메모리 접근 | 상대적으로 많음 | 불필요한 접근 감소 |
+| 목적 | Attention 계산 | 계산 속도 및 메모리 효율 개선 |
+
+### 4.2 Causal Attention과의 관계
+
+FlashAttention은 Causal Mask 자체를 대체하는 새로운 마스킹 방식이 아니다.
+
+Causal Mask의 규칙을 유지하면서 Attention 계산을 효율적으로 수행하는 최적화 알고리즘이다.
+
+- Causal Attention: 미래 Token을 참고하지 못하게 제한하는 원리
+- FlashAttention: Attention 계산 과정의 메모리 접근을 줄이는 최적화 방법
+
+즉, **Causal Attention은 무엇을 참고할 수 있는지 결정하고, FlashAttention은 그 계산을 어떻게 효율적으로 수행할지 개선한다.**
 
 ---
 
-## 9. 참고 자료
+## 5. 검증 및 비교 결과
+
+동일한 입력과 Causal Mask 규칙을 사용해 구현 방식에 따른 결과를 비교한다.
+
+| 검증 항목 | 확인할 내용 | 결과 |
+|---|---|---|
+| Additive Masking | 미래 위치의 Score가 -∞로 적용되는가? | 실험 후 기록 |
+| Boolean Masking | 미래 위치가 차단되는가? | 실험 후 기록 |
+| Attention Weight | 미래 위치의 Weight가 0인가? | 실험 후 기록 |
+| 출력 비교 | 두 마스킹 방식의 결과가 일치하는가? | 실험 후 기록 |
+| FlashAttention | 기존 방식과 메모리 및 연산 과정이 어떻게 다른가? | 분석 후 기록 |
+
+### 5.1 실험 시 주의사항
+
+- Boolean Mask와 Additive Masking은 동일한 조건에서 결과가 같아야 한다.
+- 부동소수점 연산 특성상 출력값에 미세한 차이가 발생할 수 있다.
+- FlashAttention은 하드웨어, 입력 크기, 프레임워크에 따라 실제 사용되는 커널과 성능이 달라질 수 있다.
+- FlashAttention을 사용했다고 가정하지 말고 실제 실행 환경에서 적용 여부를 확인해야 한다.
+
+---
+
+## 6. 결론
+
+이번 발표에서는 Causal Attention의 핵심인 미래 Token 차단 원리를 살펴보고, 이를 구현하는 Additive Masking과 Boolean Masking을 비교한다.
+
+두 방식은 표현 방법에 차이가 있지만 동일한 마스킹 결과를 만들 수 있다.
+
+또한 FlashAttention은 마스킹 규칙을 바꾸는 기술이 아니라, Attention 계산 과정에서 발생하는 메모리 접근을 줄여 효율을 개선하는 기술이다.
+
+**핵심 정리**
+
+1. Causal Attention은 미래 Token의 정보가 현재 Token에 유입되는 것을 방지한다.
+2. Additive Masking과 Boolean Masking은 마스킹 규칙을 표현하고 적용하는 방식에 차이가 있다.
+3. FlashAttention은 Causal Mask를 유지하면서 Attention 연산의 메모리 효율을 개선한다.
+
+---
+
+## 7. 참고 자료
 
 - [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
-- [Hugging Face - How KV Cache Works](https://huggingface.co/docs/transformers/main/cache_explanation)
-- [Hugging Face - KV Cache Strategies](https://huggingface.co/docs/transformers/en/kv_cache)
-- [GQA: Training Generalized Multi-Query Transformer Models](https://arxiv.org/abs/2305.13245)
+- [FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135)
+- [FlashAttention-2](https://arxiv.org/abs/2307.08691)
+- [PyTorch Scaled Dot Product Attention](https://pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html)
+
+---
+
+## 8. 발표 구성 (4분)
+
+| 시간 | 내용 | 핵심 |
+|---|---|---|
+| 0:00~0:40 | Causal Attention | 미래 Token을 차단해야 하는 이유 |
+| 0:40~1:20 | Causal Mask | 마스킹 행렬과 동작 원리 |
+| 1:20~2:40 | 마스킹 방식 비교 | Additive Masking vs Boolean Masking |
+| 2:40~3:20 | FlashAttention | 메모리 접근 최적화 |
+| 3:20~4:00 | 결과 및 결론 | 방식별 차이와 핵심 정리 |
+
