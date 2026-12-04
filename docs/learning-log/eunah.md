@@ -37,36 +37,14 @@
 - 읽은 범위: 교재 2.1~2.5 (byte-level BPE)
 - 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
 - `src/bpe.py`: `get_pair_counts`, `merge_pair`, `BPETokenizer.train` 병합 루프 (힌트 2단계 사용, 코드 옆에 주석 작성)
+- 읽은 범위: 교재 2.6~2.8 (Next-token Dataset과 Embedding)
+- `src/dataset.py`: `GPTDatasetV1.__init__` 슬라이딩 윈도 루프 (Claude가 구현)
 
 ### 오늘 확인한 shape와 수식
 - `get_pair_counts([1, 2, 1, 2, 3])` → `{(1, 2): 2, (2, 1): 1, (2, 3): 1}`
 - `merge_pair([5, 5, 5], (5, 5), 99)` → `[99, 5]` (겹쳐서 치환하지 않음)
 - token ID: 0~3 특수 token, 4~259 byte, 260 이상 merge token
 - 한글 한 글자는 UTF-8에서 보통 3 byte
-
-### 막힌 지점과 해결 과정
-
-
-### 참고 기록
-| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
-| --- | --- | --- |
-| 교재 2.1~2.5 | 토큰화, BPE | `tests/test_bpe.py` |
-| ChatGPT | 소단원별 문제 풀이 | |
-| Claude | `day 2` 테스트 진행 및 오류 찾기 |
-
-### 코드 없이 답할 질문 3개
-1. byte token과 BPE merge token의 차이는 무엇인가?
-2. 한글 한 글자가 3 byte인데 decode 후 원문이 복원되는 이유는 무엇인가?
-3. BPE 학습은 한 번 반복할 때 무엇을 고르고 어디에 기록하며, 언제 멈추는가?
-
-## Day 3 - 2026-12-03
-
-### 오늘 구현한 것
-- 읽은 범위: 교재 2.6~2.8 (Next-token Dataset과 Embedding)
-- 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
-- `src/dataset.py`: `GPTDatasetV1.__init__` 슬라이딩 윈도 루프 (Claude가 구현)
-
-### 오늘 확인한 shape와 수식
 - `[10, 11, 12, 13, 14]`, `max_length=3`, `stride=1` → input `[10, 11, 12]`, target `[11, 12, 13]`
 - 시작 위치: `range(0, len(token_ids) - max_length, stride)`
 - input IDs `(B, T)` → token embedding `(B, T, C)` + position vector `(T, C)` → output `(B, T, C)`
@@ -77,21 +55,26 @@
 ### 참고 기록
 | 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
 | --- | --- | --- |
+| 교재 2.1~2.5 | 토큰화, BPE | `tests/test_bpe.py` |
 | 교재 2.6~2.8 | 슬라이딩 윈도, embedding | `tests/test_dataset.py` |
-| ChatGPT | 소단원별 문제 풀이 | |
-| Claude | `-day 3` 테스트 진행 및 오류 찾기 |
+| ChatGPT | 소단원별 문제 풀이 |  |
+| Claude | `day 2` 테스트 진행 및 오류 찾기 |  |
+| Claude | `-day 3` 테스트 진행 및 오류 찾기 |  |
 
 ### 코드 없이 답할 질문 3개
-1. input과 target이 한 칸 차이인 이유는 무엇인가?
-2. stride를 max_length보다 작게 하면 샘플 수와 겹침이 어떻게 달라지는가?
-3. token embedding과 position embedding은 각각 무엇을 표현하는가?
+1. byte token과 BPE merge token의 차이는 무엇인가?
+2. input과 target이 한 칸 차이인 이유는 무엇인가?
 
-## Day 4 - 2026-12-04
+## Day 3 - 2026-12-04
 
 ### 오늘 구현한 것
 - 읽은 범위: 교재 3.1~ 3.6.2 (Single-head scaled dot-product attention, )
 - 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
-- `src/attention_practice.py`: `scaled_dot_product_attention` (Claude가 구현, 코드 옆에 주석 작성)
+- `src/attention_practice.py`: `scaled_dot_product_attention` (Claude가 코드 옆에 주석 작성)
+- 읽은 범위: 교재 3.5.2~3.5.3, 3.6.1~3.6.2 (Causal Multi-Head Attention)
+- `src/attention.py`: `MultiHeadAttention.forward` (Claude가 코드 옆에 주석 작성)
+- 읽은 범위: 교재 4.1~4.5 (LayerNorm, FeedForward, TransformerBlock)
+- `src/model.py`: `LayerNorm.forward`, `FeedForward.__init__`의 `self.layers`, `TransformerBlock.forward` (Claude가 코드 옆에 주석 작성)
 
 ### 오늘 확인한 shape와 수식
 - `queries`, `keys`, `values`: `(B, T, D)`
@@ -100,6 +83,15 @@
 - `context_vec = attn_weights @ values` → `(B, T, D)`
 - causal mask: `torch.triu(..., diagonal=1)`, `True`인 칸(미래 위치)을 가림
 - dropout은 가중합에 쓰는 weight에만 적용하고, 반환하는 `attn_weights`는 dropout 전 값
+- `x`: `(B, T, d_in)` → `queries`, `keys`, `values`: `(B, T, d_out)`
+- head 분리: `view(B, T, H, D).transpose(1, 2)` → `(B, H, T, D)`, `d_out = H * D`
+- mask: `self.mask.bool()[:T, :T]`
+- `context_vec`: `(B, H, T, D)`, `attn_weights`: `(B, H, T, T)`
+- head 결합: `transpose(1, 2).contiguous().view(B, T, d_out)` → `out_proj` → `(B, T, d_out)`
+- LayerNorm: `scale * (x - mean) / sqrt(var + eps) + shift`, 마지막 차원 기준, `unbiased=False`
+- FeedForward: `emb_dim` → `4 * emb_dim` → GELU → `emb_dim`
+- TransformerBlock: `x = x + drop(att(norm1(x)))`, `x = x + drop(ff(norm2(x)))`
+- 입력과 출력 shape는 모두 `(B, T, emb_dim)`
 
 ### 막힌 지점과 해결 과정
 - 가릴 위치를 음의 무한대로 처리하는지 확인 → `float("-inf")`로 채움. `exp(-inf) = 0`이라 softmax 후 weight가 0이 되고, 0으로 채우면 `exp(0) = 1`이라 미래 정보가 샘
@@ -108,11 +100,16 @@
 | 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
 | --- | --- | --- |
 | 교재 3.1~3.4, 3.5.1 | attention score, weight, context vector, causal mask | `tests/test_attention_practice.py` |
-| 교재 3.6.1~  3.6.2 | | |
-| ChatGPT | 소단원별 문제 풀이, Causal Mask 시각화 | |
+| 교재 3.5.2~3.5.3, 3.6.1~3.6.2 | dropout, multi-head attention | `tests/test_attention.py` |
+| 교재 3.6.1~  3.6.2 |  |  |
+| 교재 4.1~4.5 | LayerNorm, GELU, FeedForward, shortcut 연결 | `tests/test_model.py` |
+| ChatGPT | 소단원별 문제 풀이, Causal Mask 시각화 |  |
+| ChatGPT | 소단원별 문제 풀이 |  |
 | Claude | attention 함수 구현 | `tests/test_attention_practice.py` 10개 통과, `selfcheck.py --day 4` |
+| Claude | forward 구현 | `tests/test_attention.py` 12개 통과, `selfcheck.py --day 5` |
+| Claude | 세 부품 구현 | `tests/test_model.py` Day 6 대상 13개 통과, `selfcheck.py --day 6` |
 
 ### 코드 없이 답할 질문 3개
 1. attention score의 (i, j)는 무엇을 뜻하는가?
-2. score를 sqrt(head_dim)으로 나누는 이유는 무엇인가?
-3. causal mask의 대각선을 가리면 안 되는 이유는 무엇인가?
+2. Day 4의 attention 함수를 head마다 반복 호출하지 않고 한 번에 쓸 수 있는 이유는 무엇인가?
+3. LayerNorm은 어떤 값들을 묶어 평균과 분산을 계산하며, 그 이유는 무엇인가?
