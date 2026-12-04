@@ -89,7 +89,7 @@
 ## Day 4 - 2026-12-04
 
 ### 오늘 구현한 것
-- 읽은 범위: 교재 3.1~3.4, 3.5.1 (Single-head scaled dot-product attention)
+- 읽은 범위: 교재 3.1~ 3.6.2 (Single-head scaled dot-product attention, )
 - 교재를 기준으로 ChatGPT를 사용해 소단원별 문제를 풀었다
 - `src/attention_practice.py`: `scaled_dot_product_attention` (Claude가 구현, 코드 옆에 주석 작성)
 
@@ -108,8 +108,9 @@
 | 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
 | --- | --- | --- |
 | 교재 3.1~3.4, 3.5.1 | attention score, weight, context vector, causal mask | `tests/test_attention_practice.py` |
+| 교재 3.6.1~  3.6.2 | | |
 | ChatGPT | 소단원별 문제 풀이, Causal Mask 시각화 | |
-| Claude | attention 함수 구현, `-inf` 처리 질문 | `tests/test_attention_practice.py` 10개 통과, `selfcheck.py --day 4` |
+| Claude | attention 함수 구현 | `tests/test_attention_practice.py` 10개 통과, `selfcheck.py --day 4` |
 
 ### 코드 없이 답할 질문 3개
 1. attention score의 (i, j)는 무엇을 뜻하는가?
