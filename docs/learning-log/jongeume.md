@@ -1195,3 +1195,421 @@ context_vec = (
 ### 다음 학습 항목
 
 - [ ] Day 5 Causal Multi-Head Attention
+
+## Day 5 - 2026-12-07 — Causal Multi-Head Attention
+
+- 책 : 3.5.2~3.5.3, 3.6
+- 확인 : `python tools/selfcheck.py --day 5`
+- 근거 : W15 메모 12-05 00:50 칸 · ChatGPT 대화 (코드 탑다운, 교재 생략) (개인 옵시디언 볼트)
+
+> [!NOTE]
+> **1분 복습**
+> 1. QKV Projection 뒤 Feature 축을 `view` 로 나누고 `transpose(1, 2)` 로 head 를 앞으로 → `(B, H, T, D)`
+> 2. `@` 가 `(B, H)` 축의 행렬 쌍 B×H 개를 한 번에 곱한다 → Day 4 attention 함수를 그대로 재사용
+> 3. head 결합 : `transpose(1, 2)` → `contiguous()` 로 메모리를 논리 순서대로 복사 → `view(B, T, d_out)` → `out_proj`
+
+### 오늘 직접 구현한 것
+
+- [x] `MultiHeadAttention.forward`
+
+### 테스트 결과
+
+- 명령 : `python tools/selfcheck.py --day 5`
+- 결과 : `12 passed in 3.87s`
+
+### 오늘 확인한 shape와 수식
+
+테스트 설정 : B = 2, T = 10, d_in = d_out = 32, H = 4, D = head_dim = 8
+
+| 연산 | 입력 shape | 출력 shape |
+|---|---|---|
+| QKV Projection `self.W_key(x)` 등 | (B, T, d_in) = (2, 10, 32) | (B, T, d_out) = (2, 10, 32) |
+| head 분리 `view(B, T, H, D)` | (2, 10, 32) | (2, 10, 4, 8) |
+| head 축 이동 `transpose(1, 2)` | (2, 10, 4, 8) | (2, 4, 10, 8) |
+| mask `self.mask.bool()[:T, :T]` | (context_length, context_length) | (10, 10) 또는 `None` |
+| 점수 `queries @ keys.transpose(-2, -1)` | (2, 4, 10, 8) @ (2, 4, 8, 10) | (2, 4, 10, 10) |
+| mask · softmax | (2, 4, 10, 10), mask (10, 10) | (2, 4, 10, 10) |
+| 가중합 `weights @ values` | (2, 4, 10, 10) @ (2, 4, 10, 8) | (2, 4, 10, 8) |
+| head 축 복원 `transpose(1, 2)` | (2, 4, 10, 8) | (2, 10, 4, 8) |
+| head 결합 `contiguous().view(B, T, self.d_out)` | (2, 10, 4, 8) | (2, 10, 32) |
+| `self.out_proj` | (2, 10, 32) | (2, 10, 32) |
+
+- Projection · head 분리 · mask shape 는 직접 출력으로 확인했다. attention 이후 shape 는 대화에서 설명으로 확인했다 (출력 기록 없음).
+
+$$\text{MultiHead}(Q, K, V) = \text{Concat}(\text{head}_1, \dots, \text{head}_H)\,W^O, \quad \text{head}_h = \text{Attention}(Q_h, K_h, V_h)$$
+
+**작은 예시 손계산** 
+
+- head 분리 → 결합 전체 흐름 : B = 1, T = 2, d_out = 4, H = 2, D = 2, V 를 대표로 추적
+	1. Projection : T1 = [1,2,10,20], T2 = [5,6,50,60] → 메모리 `[1,2,10,20,5,6,50,60]`
+	2. `view` (B, T, H, D) : T1 = [[1,2],[10,20]], T2 = [[5,6],[50,60]] → 메모리 그대로
+	3. `transpose` (B, H, T, D) : H1 = [[1,2],[5,6]], H2 = [[10,20],[50,60]] → 메모리 그대로, 읽는 순서만 바뀜
+	4. attention (weight 는 가정값) : H1 = [[1,0],[0.5,0.5]] @ V → [[1,2],[3,4]] / H2 = [[1,0],[0.25,0.75]] @ V → [[10,20],[40,50]]
+	5. 새 텐서 메모리 `[1,2,3,4,10,20,40,50]`
+	6. `transpose` (B, T, H, D) : T1 = [[1,2],[10,20]], T2 = [[3,4],[40,50]] → 메모리는 그대로
+	7. `contiguous()` : 기존 메모리 인덱스 `[0,1,4,5,2,3,6,7]` 순서로 읽어 복사 → `[1,2,10,20,3,4,40,50]`
+	8. `view` (B, T, d_out) : T1 = [1,2,10,20], T2 = [3,4,40,50]
+
+**반드시 성립해야 하는 조건**
+
+- `d_out % num_heads == 0` → `head_dim = d_out // num_heads`
+- head 분리 순서는 `(B, T, d_out) → (B, T, H, D) → (B, H, T, D)`. 바로 `view(B, H, T, D)` 하면 shape 는 맞아도 토큰과 head 의 Feature 가 섞인다
+- 같은 배치 · 같은 head 의 Q 와 K 끼리만 곱한다
+- 스케일은 `d_out` 이 아니라 head 하나의 차원 D 로 나눈다
+- mask 는 `(T, T)` 로 잘라 쓰고, 브로드캐스팅으로 모든 배치 · head 에 적용된다. 대각선은 가리지 않는다
+- `causal_mask=False` 면 `None` 을 넘기고, 원본 `self.mask` 버퍼는 바꾸지 않는다
+- 미래 토큰을 바꿔도 현재 · 과거 출력은 같아야 한다. mask 를 끄면 달라져야 한다
+- 반환하는 `attn_weights` 는 `(B, H, T, T)` 이고 dropout 전 값이다
+
+#### 대화에서 추적한 예시 (ChatGPT)
+
+> [!NOTE]
+> 숫자는 Claude 가 다시 계산해 확인했다. ④ 의 head 별 역할과 weight 는 설명용 가정값이다
+
+**① `nn.Linear` 는 가중치를 전치해서 곱한다** : x = [2,3,4], W = [[1,2,3],[2,1,0],[0,1,2]]
+
+```text
+x @ W   → [8, 11, 14]    ← AI 가 처음 설명한 식 (틀림)
+x @ W.T → [20, 7, 11]    ← nn.Linear 의 실제 계산 (W shape = (d_out, d_in))
+```
+
+**② `@` 의 일괄 행렬곱 (Q1)**
+
+```text
+queries (2, 4, 10, 8) @ keys.transpose(-2, -1) (2, 4, 8, 10) → (2, 4, 10, 10)
+B = 2, H = 4 → (10, 8) @ (8, 10) 행렬곱 8 쌍을 한 번에
+
+반복문으로 쓰면 :
+for b in range(B):
+    for h in range(H):
+        scores[b, h] = queries[b, h] @ keys[b, h].T
+
+queries[0, 1]    → (10, 8)  첫 배치의 두 번째 head 행렬 하나
+queries[0, 1, 0] → (8,)     그 head 의 첫 토큰 벡터
+```
+
+**③ contiguous 는 되돌리지 않는다 (Q4)** : H1 = [[1,2],[3,4]], H2 = [[5,6],[7,8]]
+
+```text
+transpose 뒤 논리 순서 : T1 = [[1,2],[5,6]], T2 = [[3,4],[7,8]]
+실제 메모리           : [1,2,3,4,5,6,7,8]   ← 그대로
+contiguous 뒤 메모리  : [1,2,5,6,3,4,7,8]   ← transpose 이전 순서가 아니라, 바뀐 논리 순서대로 복사
+view 뒤               : T1 = [1,2,5,6], T2 = [3,4,7,8]
+```
+
+**④ single-head vs multi-head 참고 비중 (Q2, 가정값)** : "나는 어제 친구와 사과를 먹었다" 에서 Query = `먹었다`
+
+```text
+               나는  어제  친구와  사과를
+single-head    0.2   0.1   0.1    0.6     ← 분포 하나를 Value 의 모든 Feature 에 똑같이 적용
+head 1 (대상)  0.1   0.1   0.1    0.7
+head 2 (시간)  0.1   0.7   0.1    0.1
+head 3 (주체)  0.7   0.1   0.1    0.1
+head 4 (동행)  0.1   0.1   0.7    0.1
+```
+
+**⑤ attention dropout (p = 0.5)**
+
+```text
+softmax 결과   [0.1, 0.2, 0.3, 0.4]
+일부 제거      [0.1, 0,   0.3, 0  ]
+× 1/(1 − 0.5)  [0.2, 0,   0.6, 0  ]   ← 합이 1 이 아니어도 된다
+```
+
+### 막힌 지점과 해결 과정
+
+| # | 막힌 것 | 원인 | 해결 |
+|---|---|---|---|
+| 1 | `@` 가 head 를 한 번에 처리하는 이유 (가장 오래 헷갈림) | BMM · "독립 행렬 연산" 같은 추상 용어를 코드 동작과 연결하지 못함 | `b, h` 반복문과 `@` 한 줄을 나란히 비교 |
+| 2 | mask 결과를 저장하지 않고 원본 버퍼를 바꿈 | `.bool()` · 슬라이싱의 **반환값**을 버림. 버퍼와 지역 변수를 구분 못함 | 조건부 표현식으로 지역 변수 `mask_bool` 에 저장 |
+| 3 | mask 를 끈 테스트 2개 `AttributeError: 'NoneType' ... 'dtype'` | 기록 없음 (출력문 · Day 4 함수는 원인 아님 확인) | 최종 12 passed. 수정 내용은 기록 없음 |
+| 4 | `contiguous()` 가 transpose 이전 순서로 되돌린다고 이해 | 논리 순서와 메모리 순서 구분 부족 | 바뀐 논리 순서대로 새 메모리에 복사 |
+| 5 | multi-head 의 목적 = 병렬 처리 | 설계 목적과 구현상 이점을 혼동 | 목적은 head 마다 독립적인 weight 분포 → 표현력. 병렬은 이점 |
+| 6 | Linear 결과 벡터가 왜 나오나 · 예시 계산 불일치 | 가중치 묶음 하나 = 스칼라 하나. AI 설명이 `W.T` 를 빠뜨림 | 직접 계산해 `x @ W.T` 로 바로잡음 |
+| 7 | Q2 "head 별 attention 가중치를 다르게 설정" | 학습 파라미터(Q · K Projection)와 계산 결과(attention weight) 혼동 | weight 는 설정이 아니라 계산된다. "독립적으로 계산" |
+| 8 | Q3 테스트가 학습 결과까지 보장한다고 이해 | 연산의 인과성 검증과 모델 성능 검증 혼동 | 검증 대상은 미래 정보 누출 여부뿐 |
+| 9 | Feature 와 Dimension | 벡터 표현 공간과 신경망 층 수를 혼동 | Dimension = 벡터의 Feature 개수. 개발자가 정하고 표현 방식은 학습 |
+
+<details>
+<summary><b>1. <code>@</code> 가 head 를 한 번에 처리하는 이유 (가장 오래 헷갈림)</b></summary>
+
+**증상** : 실행 오류 없음. 같은 개념을 여러 번 다시 물음
+
+**내 이해의 변화**
+1. "마지막 두 축은 행렬곱, 앞 두 축은 독립 연산" → 독립 연산이 무슨 뜻인지 모름
+2. "head 마다 score 가 다르니까 한 번에 호출 가능" → 이유를 혼동
+3. "`transpose(-2, -1)` 가 마지막 두 축만 바꾸니까" → transpose 와 `@` 의 역할 혼동
+
+**원인** : 4차원 텐서 안에서 행렬 하나가 어디 있는지(`queries[b, h]`)를 코드로 보지 못함
+
+**해결** : 반복문과 한 줄 비교
+
+```python
+# 직접 구현한다면
+for b in range(B):
+    for h in range(H):
+        scores[b, h] = queries[b, h] @ keys[b, h].T
+```
+
+```python
+# 실제 코드
+scores = queries @ keys.transpose(-2, -1)
+```
+
+**내 말로 (원문)** : "원래 각 배치와 헤더에 해당하는 query와 key 행렬들을 순회하면서 행렬곱해줘야하는데 파이토치의 @ 연산이 한번에 배치와 헤더를 순회하여 행렬곱까지 해준다는거구나 그래서 반복호출할 필요가없다"
+
+⚠️ PyTorch 내부가 Python 반복문으로 돈다는 뜻은 아니다. 수학적으로 같은 결과를 한 번에 계산한다
+
+**다음 단서** : 추상 용어가 안 잡히면 → 반복문으로 직접 쓰면 어떻게 되는지 먼저 본다
+
+**근거** : ChatGPT 질의응답 (Day 5)
+
+</details>
+
+<details>
+<summary><b>2. mask 결과를 저장하지 않고 원본 버퍼를 바꿈</b></summary>
+
+**증상** : 실행 오류 기록 없음. 코드 검토에서 발견
+
+**내 가설** : `self.mask.bool()[:T, :T]` 를 호출하면 변환 결과가 쓰이고, mask 를 끌 때는 `self.mask = None` 이면 된다
+
+**원인**
+- `.bool()` 과 슬라이싱은 새 텐서를 **반환**한다 → 저장하지 않으면 버려진다 (Day 4 `masked_fill` 과 같은 실수)
+- `self.mask = None` 은 모듈 상태를 바꾼다 → 다음 forward 에서 mask 를 다시 쓸 수 없다
+
+**해결**
+
+```python
+# 전
+if causal_mask :
+    self.mask.bool()[:T, :T]
+else :
+    self.mask = None
+```
+
+```python
+# 후
+mask_bool = self.mask.bool()[:T, :T] if causal_mask else None
+```
+
+**다음 단서** : 텐서 메서드 결과가 반영 안 되면 → 반환값을 변수에 담았는지. `self.` 에 대입하는 코드가 forward 안에 있으면 → 상태를 바꿔도 되는지
+
+**근거** : ChatGPT 코드 검토 (Day 5)
+
+</details>
+
+<details>
+<summary><b>3. mask 를 끈 테스트에서 <code>NoneType</code> 오류</b></summary>
+
+**증상**
+
+```text
+FAILED tests/test_attention.py::TestCausality::test_mask_off_sees_future - AttributeError: 'NoneType' object has no attribute 'dtype'
+FAILED tests/test_attention.py::TestIndependenceAndHeads::test_head_split_and_scaling - AttributeError: 'NoneType' object has no attribute 'dtype'
+```
+
+**시도**
+
+| 해 본 것 | 결과 | 알게 된 것 |
+|---|---|---|
+| AI 추정 : 디버깅 출력 `mask_bool.dtype` | 이미 주석 처리되어 있었음 | 원인 아님 |
+| AI 추정 : Day 4 함수의 `None` 처리 | `if mask is not None` 으로 정상 | 원인 아님 |
+| `--tb=long` 으로 Traceback 확인 안내 | 기록 없음 | — |
+
+**원인** : `None` 의 `dtype` 에 접근했다는 것만 확실하다. 실제 파일 · 줄은 기록 없음
+
+**해결** : 최종 `12 passed in 3.87s`. 무엇을 고쳤는지는 기록 없음
+
+**다음 단서** : 같은 오류면 → `pytest tests/test_attention.py::TestCausality::test_mask_off_sees_future -v --tb=long` 로 오류 줄부터 본다. `causal_mask=False` 경로에서 `mask_bool` 을 쓰는 곳을 찾는다
+
+**근거** : ChatGPT 디버깅 (Day 5)
+
+</details>
+
+<details>
+<summary><b>4. <code>contiguous()</code> 가 되돌리는 연산이라고 이해</b></summary>
+
+**증상** : selfcheck Q4 첫 답 — "contiguous를 통해 [[1,2],[3,4]] [[5,6],[7,8]]이 되어야한다"
+
+**원인** : transpose 가 바꾼 **논리 순서**와 실제 **메모리 순서**를 구분하지 못함. 또 AI 첫 예시가 `(B, H, T, D)` 중간 상태부터 시작해 실제 코드 흐름과 이어지지 않았다
+
+**해결** : `(B, T, d_out)` 부터 `view` 까지 같은 값을 따라간 예시 (위 "작은 예시 손계산")
+
+```python
+# 내 코드 (고치지 않음)
+context_vec = context_vec.transpose(1,2)
+context_vec = context_vec.contiguous().view(B,T,self.d_out)
+```
+
+**내 말로 (원문)** : "transpose로 축변경 후 논리적인 순서와 실제 메모리배치 순서가 맞지않아서 contiguous를 통해 실제 메모리 배치를 연속적으로 배치하게끔 복사하고 view를 진행하기 위해서이다"
+
+**다음 단서** : `shape` · `stride()` · `is_contiguous()` 를 출력해 본다
+
+**근거** : ChatGPT 질의응답 (Day 5)
+
+</details>
+
+### 참고 기록
+
+| 출처 (교재 · 동료 · AI) | 무엇을 참고했는가 | 먼저 시도한 것 | 직접 검증한 방법 |
+|---|---|---|---|
+| 교재 3.5.2~3.6 | 읽지 않음 (코드 · selfcheck 로 대체) | — | — |
+| ChatGPT | Linear · Projection, head 분리(`view` · `transpose`), `register_buffer` · mask, `@` 일괄 행렬곱, `contiguous` · stride, out_proj, 테스트 실패 디버깅 | 코드를 먼저 쓰고 검토 받음 (mask 는 if-else → 조건부 표현식). selfcheck 는 내가 먼저 답 → 피드백 | Q · K · V · mask shape 출력, mask 값 출력, 테스트 12 passed, 4문제를 내 말로 다시 설명 |
+| Claude | selfcheck 채점 · 로그 정리 | 내가 먼저 답 → 피드백 | 예시 숫자를 다시 계산해 확인 |
+
+- 힌트 (`HINTS.md`) : 몇 단계까지 열었나 — 기록 없음
+- 설명 방식 합의 : 실제 코드 → 직접 구현하면 필요한 연산 → API 가 대신 하는 일 → 데이터 변화 → 용어 · 설계 목적 순서로 설명받는다
+
+### 추가 개념 (ChatGPT 대화에서)
+
+#### Linear · Projection
+
+- Feature · Dimension
+	- 정의 : Feature = 벡터를 이루는 수 하나, Dimension = Feature 의 개수
+	- 왜 중요한가 : 개발자는 차원 수만 정하고, 각 Feature 가 무엇을 표현할지는 학습으로 정해진다
+- `nn.Linear(d_in, d_out)`
+	- 정의 : 가중치 shape `(d_out, d_in)`, 계산 `x @ W.T + b`. 가중치 묶음 하나가 출력 Feature 하나를 만든다
+	- 왜 중요한가 : QKV Projection 의 실체. 정사각 행렬일 필요는 없다
+- Projection 과 Attention 의 역할 구분
+	- 정의 : Projection 은 역할별(Q · K · V) 벡터를 만들고, 토큰 사이 관계는 attention 이 계산한다
+
+#### Tensor 메모리
+
+- `view()`
+	- 정의 : 메모리는 그대로 두고 원소를 새 shape 로 해석한다
+- `transpose()`
+	- 정의 : 두 축을 바꾼다. 데이터는 옮기지 않고 shape 와 stride 만 바꾼다
+- stride
+	- 정의 : 한 축에서 다음 원소로 가려면 메모리에서 몇 칸 건너뛰는지
+- `contiguous()`
+	- 정의 : 현재 논리 순서대로 읽어 새 연속 메모리에 복사한다. 이미 연속이면 복사하지 않는다
+	- 왜 중요한가 : 첫 transpose 뒤에는 `@` 가 비연속 텐서도 처리하므로 필요 없고, 두 번째 transpose 뒤 `view` 전에만 필요하다
+
+#### 모듈 상태
+
+- `register_buffer()`
+	- 정의 : 학습하지 않는 텐서를 모듈 상태로 등록한다
+	- 왜 중요한가 : causal mask 를 매번 만들지 않고 최대 context_length 로 한 번 만들어 `[:T, :T]` 로 잘라 쓴다
+- 지역 변수 vs `self.` 대입
+	- 정의 : `mask_bool = None` 은 이번 forward 에만, `self.mask = None` 은 모듈 상태 자체를 바꾼다
+
+#### Multi-head
+
+- out_proj
+	- 정의 : 이어 붙인 head 출력을 학습 가능한 Linear 로 섞는 연산
+	- 왜 중요한가 : shape 는 그대로지만, 결합만으로는 head 사이 정보가 섞이지 않는다
+- attention weight 는 학습 대상이 아니다
+	- 정의 : 학습되는 것은 Q · K · V Projection 가중치이고, attention weight 는 입력과 그 가중치로 계산된 값이다
+
+### 코드 없이 답할 질문
+
+#### Q1. Day 4의 attention 함수를 head마다 반복 호출하지 않고 한 번에 쓸 수 있는 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - 파이토치의 `@` 연산은 배치와 헤드들의 Query 행렬과 Key 전치행렬 연산을 자동으로 일괄 처리한다.
+> - 그래서 head 에 따라 attention 함수를 반복하지 않아도 된다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① head 축은 어떻게 배치 축처럼 앞으로 오나? (동작 원리)**
+	- `view` 로 `(B, T, d_model)` 을 `(B, T, H, d_head)` 로 나눈다.
+	- `transpose(1, 2)` 로 `(B, H, T, d_head)` 가 된다.
+	- `@` 는 마지막 두 축만 행렬곱하고 앞의 `(B, H)` 축은 일괄 처리하므로, `Q @ K.transpose(-2, -1)` 이 `(B, H, T, T)` 점수를 한 번에 만든다.
+
+- **② mask 와 softmax 도 head 마다 따로 해야 하나? (동작 원리)**
+	- 따로 하지 않는다.
+	- 마지막 두 축이 `(T, T)` 인 mask 는 브로드캐스팅으로 모든 배치 · head 에 같이 적용된다.
+	- softmax 는 `dim=-1` 로 각 행마다 계산되므로 head 축과 상관없다.
+
+</details>
+
+#### Q2. multi-head attention은 Q, K, V를 여러 head로 나누고 다시 합쳐 무엇을 얻으려 하는가?
+
+> [!NOTE]
+> **핵심 답변**
+> - 헤드마다 독립적으로 어텐션 가중치를 계산하여 여러 문맥 표현을 얻고, 이를 다시 하나의 벡터로 통합한다.
+> - 목적은 토큰의 문맥적 표현력을 높이는 것이다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① head 는 실제로 무엇인가? (정체성)**
+	- Q · K · V 의 `d_model` 차원을 H 개로 나눈 `d_head = d_model / H` 차원 조각이다.
+	- head 마다 Linear 를 따로 두지 않고, 한 Linear 의 출력을 나눠 쓴다.
+
+- **② 나누면 왜 다른 관계를 볼 수 있나? (효과)**
+	- head 마다 다른 부분공간에서 점수를 계산하므로 서로 다른 attention 패턴을 학습할 수 있다.
+	- ⚠️ 학습 결과에 따른 가능성이다. head 들이 서로 다른 것을 배운다는 보장은 없다.
+
+- **③ 다시 합칠 때 무엇을 하나? (동작 원리)**
+	- head 출력들을 이어 붙여 `(B, T, d_model)` 로 되돌린다.
+	- 출력 Linear(`out_proj`)가 head 들의 결과를 섞는다.
+
+</details>
+
+<details>
+<summary><b>Trade-off</b></summary>
+
+- 전체 계산량은 head 하나로 `d_model` 전체를 쓸 때와 거의 같다.
+- 대신 head 하나가 쓰는 차원이 `d_model / H` 로 작아진다.
+
+</details>
+
+#### Q3. 미래 token을 바꿔도 과거 출력이 변하지 않는다는 검증은 무엇을 보장하는가?
+
+> [!NOTE]
+> **핵심 답변**
+> - Causal Mask를 통해 현재 및 과거 Token의 출력이 미래 Token의 영향을 받지 않으며, 미래 정보의 누출이 발생하지 않음을 보장한다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 누수 없음과 인과성은 같은 말인가? (연결)**
+	- 같은 성질을 다르게 부르는 말이다.
+	- 인과성은 위치 t 의 출력이 t 이하 토큰에만 의존한다는 성질이다.
+
+- **② 누수는 어떻게 막나? (동작 원리)**
+	- softmax 전에 미래 위치의 점수를 `-inf` 로 채운다.
+	- softmax 뒤 그 가중치가 0 이 되어 미래 토큰의 V 가 출력에 섞이지 않는다.
+
+- **③ 누수가 있으면 왜 문제인가? (존재 이유)**
+	- 학습 때는 시퀀스 전체를 한 번에 병렬 계산하므로 미래 토큰이 입력에 들어 있다.
+	- 누수가 있으면 모델이 다음 토큰을 예측하지 않고 이미 들어 있는 정답을 베낀다.
+	- 생성 때는 미래 토큰이 아직 없으므로, 누수가 없어야 학습 때와 생성 때 조건이 같아진다.
+
+</details>
+
+#### Q4. transpose 후 view 전에 contiguous()가 필요한 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - transpose 는 축의 논리적인 순서만 바꾸고, 실제 메모리 배치는 바꾸지 않는다.
+> - view 로 head 를 통합하려면 contiguous() 로 메모리를 논리적인 순서에 맞게 복사해 연속 배치로 만들어야 한다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① transpose 는 실제로 무엇을 바꾸나? (동작 원리)**
+	- stride(각 축에서 다음 원소까지 건너뛰는 칸 수)만 바꾼다.
+	- 데이터는 복사하지 않는다.
+
+- **② contiguous() 없이 view 하면 왜 실패하나? (원인)**
+	- view 는 데이터를 복사하지 않고 새 shape 의 stride 만 계산한다.
+	- `(B, T, H, d_head)` 에서 H 와 d_head 를 합치려면 두 축이 메모리에 이어져 있어야 하는데, transpose 뒤에는 H 축의 stride 가 `T × d_head` 라 이어져 있지 않다.
+	- 그래서 stride 를 계산할 수 없어 RuntimeError 가 난다.
+
+</details>
+
+<details>
+<summary><b>Trade-off</b></summary>
+
+- `reshape` 는 view 가 가능하면 view 하고, 아니면 알아서 복사한다.
+- `contiguous().view()` 는 복사가 일어난다는 것을 코드에 드러낸다.
+
+</details>
+
+### 다음 학습 항목
+
+- [ ] Day 6 LayerNorm · FeedForward · TransformerBlock
