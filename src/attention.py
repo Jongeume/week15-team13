@@ -70,10 +70,6 @@ class MultiHeadAttention(nn.Module):
         keys = self.W_key(x)
         queries = self.W_query(x)
         values = self.W_value(x)
-        print("x shape:", x.shape)
-        print("1) keys shape:", keys.shape)
-        print("1) queries shape:", queries.shape)
-        print("1) values shape:", values.shape)
 
         # 2) head 분리
         keys = keys.view(B,T,H,D) 
@@ -83,9 +79,6 @@ class MultiHeadAttention(nn.Module):
         keys = keys.transpose(1,2)
         queries = queries.transpose(1,2)
         values = values.transpose(1,2)
-        print("2) keys shape:", keys.shape)
-        print("2) queries shape:", queries.shape)
-        print("2) values shape:", values.shape)
 
         # 3) Causal Mask
         mask_bool = self.mask.bool()[:T, :T] if causal_mask else None
