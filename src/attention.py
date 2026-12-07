@@ -63,4 +63,43 @@ class MultiHeadAttention(nn.Module):
         - 결합할 때 축을 바꾼 뒤 바로 view              -> RuntimeError (memory layout 문제)
         - self.dropout을 넘기지 않음                   -> attention dropout 테스트 실패
         """
-        raise NotImplementedError("MultiHeadAttention.forward를 구현하세요.")
+        B, T, _ = x.shape
+        H, D = self.num_heads, self.head_dim          # self.d_out == H * D
+
+        # 1) Q,K,V projection
+        keys = self.W_key(x)
+        queries = self.W_query(x)
+        values = self.W_value(x)
+        print("x shape:", x.shape)
+        print("1) keys shape:", keys.shape)
+        print("1) queries shape:", queries.shape)
+        print("1) values shape:", values.shape)
+
+        # 2) head 분리
+        keys = keys.view(B,T,H,D) 
+        queries = queries.view(B,T,H,D) 
+        values = values.view(B,T,H,D) 
+
+        keys = keys.transpose(1,2)
+        queries = queries.transpose(1,2)
+        values = values.transpose(1,2)
+        print("2) keys shape:", keys.shape)
+        print("2) queries shape:", queries.shape)
+        print("2) values shape:", values.shape)
+
+        # 3) Causal Mask
+        mask_bool = self.mask.bool()[:T, :T] if causal_mask else None
+        # print("mask : \n",mask_bool)
+        # print("mask dtype:", mask_bool.dtype)
+
+        # 4) scaled_dot_product_attention 호출
+        context_vec, attn_weights = scaled_dot_product_attention(queries, keys, values, mask_bool, self.dropout)
+
+        # 5) head 결합.
+        context_vec = context_vec.transpose(1,2)
+        context_vec = context_vec.contiguous().view(B,T,self.d_out)
+
+        # 6) out_proj
+        context_vec = self.out_proj(context_vec)
+
+        return (context_vec, attn_weights) if return_attention_weights else context_vec
