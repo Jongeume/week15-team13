@@ -97,7 +97,16 @@ def prepare_for_classification(model, num_classes=2):
 
     out_head를 교체하면 이 model로는 더 이상 다음 token을 생성할 수 없습니다.
     """
-    raise NotImplementedError("prepare_for_classification을 구현하세요.")
+    # Day 8
+    for param in model.parameters():  # 모든 parameter를
+        param.requires_grad = False  # 동결 (학습하지 않음)
+    emb_dim = model.out_head.in_features  # 기존 out_head의 입력 크기 = emb_dim
+    model.out_head = nn.Linear(emb_dim, num_classes)  # class 수만큼 점수를 내는 새 Linear로 교체 (기본적으로 학습 가능)
+    for param in model.trf_blocks[-1].parameters():  # 마지막 TransformerBlock의 parameter를
+        param.requires_grad = True  # 다시 학습 가능하게
+    for param in model.final_norm.parameters():  # final_norm의 parameter를
+        param.requires_grad = True  # 다시 학습 가능하게
+    return model  # 바뀐 model 반환
 
 
 def last_token_logits(model, input_batch, pad_token_id=0):
@@ -119,7 +128,11 @@ def last_token_logits(model, input_batch, pad_token_id=0):
         뒤쪽이 <pad>로 채워져 있으면 padding 자리를 읽게 됩니다.
         같은 문장인데 padding 길이만 달라도 결과가 바뀝니다. 테스트가 이걸 잡습니다.
     """
-    raise NotImplementedError("last_token_logits를 구현하세요.")
+    # Day 8
+    logits = model(input_batch)  # 모델 출력 (B, T, num_classes)
+    positions = torch.arange(input_batch.shape[1], device=input_batch.device)  # 위치 번호 0..T-1 (T,)
+    last = torch.where(input_batch != pad_token_id, positions, 0).max(dim=1).values  # 샘플마다 pad가 아닌 가장 뒤 위치, 모두 pad면 0 (B,)
+    return logits[torch.arange(input_batch.shape[0], device=input_batch.device), last]  # 샘플마다 last 위치의 logits 선택 (B, num_classes)
 
 
 def calc_accuracy_loader(data_loader, model, device, num_batches=None, pad_token_id=0):
