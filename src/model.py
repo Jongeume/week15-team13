@@ -126,7 +126,14 @@ class GPTModel(nn.Module):
         - 위치 인덱스는 0..T-1입니다. 입력과 같은 device에 만들어야 GPU에서 오류가 나지 않습니다.
         - logits는 softmax 전 점수입니다. loss는 train.py의 calc_loss_batch에서 계산합니다.
         """
-        raise NotImplementedError("GPTModel.forward를 구현하세요.")
+        # Day 7
+        B, T = in_idx.shape  # batch 크기와 token 수
+        tok_embeds = self.tok_emb(in_idx)  # token embedding (B, T, C)
+        pos_embeds = self.pos_emb(torch.arange(T, device=in_idx.device))  # 위치 0..T-1의 position embedding (T, C)
+        x = self.drop_emb(tok_embeds + pos_embeds)  # 브로드캐스팅으로 더한 뒤 dropout (B, T, C)
+        x = self.trf_blocks(x)  # TransformerBlock들을 차례로 통과 (B, T, C)
+        x = self.final_norm(x)  # 마지막 LayerNorm (B, T, C)
+        return self.out_head(x)  # vocabulary 크기의 점수 logits (B, T, vocab_size)
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
@@ -145,4 +152,12 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
     생성 중에는 gradient가 필요 없으므로 torch.no_grad()로 감쌉니다.
     temperature/top-k를 붙인 확장판은 train.py의 generate()로 제공됩니다.
     """
-    raise NotImplementedError("generate_text_simple을 구현하세요.")
+    # Day 7
+    for _ in range(max_new_tokens):  # 새 token 수만큼 반복
+        idx_cond = idx[:, -context_size:]  # 뒤쪽 context_size개만 사용 (context window 초과 방지)
+        with torch.no_grad():  # 생성 중에는 gradient 계산 안 함
+            logits = model(idx_cond)  # 모델 출력 (B, T, vocab_size)
+        logits = logits[:, -1, :]  # 마지막 위치의 logits만 사용 (B, vocab_size)
+        idx_next = torch.argmax(logits, dim=-1, keepdim=True)  # 점수가 가장 높은 token 선택 (B, 1)
+        idx = torch.cat((idx, idx_next), dim=1)  # idx 뒤에 이어 붙임 (B, T+1)
+    return idx  # (B, T + max_new_tokens)
