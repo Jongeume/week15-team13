@@ -250,4 +250,3 @@ context_vec = F.scaled_dot_product_attention(queries, keys, values, is_causal=Tr
 | 2:55~3:35 | 우리 코드에 적용했다면 | Weight 검증 vs 속도·메모리 Trade-off |
 | 3:35~4:00 | 결론 | 지우는 Mask에서 건너뛰는 계산으로 |
 
-발표 대본: [docs/presentation-script.md](docs/presentation-script.md)
