@@ -1,271 +1,208 @@
 # 13팀 - Causal Attention의 마스킹 방식 비교와 FlashAttention을 통한 최적화
 
-- 주제: 미래 Token을 차단하는 Causal Mask의 동작 원리와 구현 방식 비교
-- 핵심 질문: **미래 Token을 차단하는 방법은 어떻게 다르며, Attention 연산을 더 효율적으로 만들 수 있을까?**
-- 비교 대상: Additive Masking · Boolean Masking · FlashAttention
+- 주제: 우리가 구현한 Causal Attention을 출발점으로, 마스킹 방식과 FlashAttention이라는 다른 선택지를 비교한다
+- 핵심 질문: **우리 구현은 T×T Score를 모두 계산한 뒤 절반을 버린다. 처음부터 계산하지 않을 수는 없을까?**
+- 비교 대상: 곱셈 후 재정규화 · Additive Masking · Boolean Masking · FlashAttention
+
+> 이 발표는 직접 구현한 Day 4~5의 Attention을 기준으로 한다.
+> FlashAttention은 구현하지 않았고, "이 방향으로 바꿨다면 무엇이 달라졌을까"를 분석한다.
 
 ---
 
-## 1. 전체 흐름
-
-![Causal Attention 전체 흐름](docs/images/causal-attention-flow.svg)
+## 1. 우리가 만든 Causal Attention
 
 ```mermaid
 flowchart LR
-    X["입력 Token"] --> QKV["Q, K, V 생성"]
-    QKV --> SCORE["Attention Score 계산"]
-    SCORE --> MASK["Causal Mask 적용"]
-    MASK --> SOFTMAX["Softmax"]
-    SOFTMAX --> WEIGHT["Attention Weight"]
-    WEIGHT --> OUT["Value와 가중합"]
-    
+    X["입력 Token<br/>(B, T, d_in)"] --> QKV["Q, K, V 생성<br/>(B, H, T, D)"]
+    QKV --> SCORE["Attention Score<br/>(B, H, T, T)"]
+    SCORE --> MASK["Causal Mask<br/>미래 위치 = -∞"]
+    MASK --> SOFTMAX["Softmax / √D"]
+    SOFTMAX --> OUT["Value와 가중합<br/>(B, T, d_out)"]
+
     classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef process fill:#ede9fe,stroke:#7c3aed,color:#3b0764
     classDef mask fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
-    
+
     class X,QKV input
-    class SCORE,SOFTMAX,WEIGHT process
+    class SCORE,SOFTMAX process
     class MASK mask
     class OUT output
 ```
 
-- Q(Query): 현재 Token이 참고할 정보를 찾기 위한 기준
-- K(Key): 각 Token이 가진 정보를 비교하기 위한 기준
-- V(Value): 실제로 전달할 정보
-- Attention Score: Query와 Key의 유사도를 계산한 점수
-- Causal Mask: 현재 Token이 미래 Token을 참고하지 못하도록 차단
-- Attention Weight: Softmax를 통해 정규화한 참고 비율
+우리 코드의 핵심 세 줄 (`src/attention_practice.py`, `src/attention.py`):
 
-**핵심 흐름**
+```python
+mask = self.mask.bool()[:T, :T]                               # context_length × context_length 버퍼를 잘라 씀
+attn_scores = attn_scores.masked_fill(mask, float("-inf"))    # True(미래 위치)를 -∞로
+attn_weights = torch.softmax(attn_scores / D ** 0.5, dim=-1)  # exp(-∞) = 0
+```
 
-`Q, K, V → Attention Score → Causal Mask → Softmax → Attention Weight → Output`
-
----
-
-## 2. Causal Attention이 필요한 이유
-
-일반적인 Self-Attention은 입력된 모든 Token을 서로 참고할 수 있다.
-
-하지만 GPT와 같은 Autoregressive 언어 모델은 다음 Token을 예측하는 방식으로 동작한다.
-
-이때 현재 Token이 미래 Token의 정보를 참고하면 정답을 미리 보는 문제가 발생한다.
-
-따라서 **현재 Token은 자신보다 뒤에 있는 Token을 참고할 수 없도록 제한해야 한다.**
-
-### 2.1 Causal Mask의 동작
-
-예를 들어 다음과 같은 4개의 Token이 있다고 가정한다.
-
-`[나는, 오늘, 학교에, 간다]`
-
-각 Token이 참고할 수 있는 범위는 다음과 같다.
-
-| Query | 나는 | 오늘 | 학교에 | 간다 |
-|---|---:|---:|---:|---:|
-| 나는 | O | X | X | X |
-| 오늘 | O | O | X | X |
-| 학교에 | O | O | O | X |
-| 간다 | O | O | O | O |
-
-- O: 참고 가능
-- X: 참고 불가능
+- 미래 Token을 보면 정답을 미리 보는 셈이므로, 대각선 위쪽을 차단한다.
+- 대각선(자기 자신)은 가리지 않는다. 그래서 모든 행에 참고할 위치가 최소 하나 남는다.
 
 ```text
           Key
           1  2  3  4
 Query  1 [O  X  X  X]
-       2 [O  O  X  X]
-       3 [O  O  O  X]
+       2 [O  O  X  X]      O: 참고 가능
+       3 [O  O  O  X]      X: 차단 (mask = True)
        4 [O  O  O  O]
 ```
 
-- 대각선 아래쪽과 대각선은 참고할 수 있다.
-- 대각선 위쪽은 미래 Token이므로 차단한다.
-- 이를 통해 각 위치에서 과거와 현재 정보만 사용하도록 만든다.
+**여기서 출발한 질문**
+
+- X 자리도 일단 Score를 **계산한 뒤** 버린다. T가 길어지면 버리는 계산과 메모리가 T²에 비례해 커진다.
+- Mask를 **표현하는 방법**은 이것 하나뿐일까?
 
 ---
 
-## 3. 마스킹 방식 비교
+## 2. 마스킹 방식 비교
 
-Causal Mask는 미래 Token을 차단한다는 목적은 같지만, 구현 과정에서 마스크를 표현하고 적용하는 방식에는 차이가 있다.
+네 방식 모두 "미래 Weight = 0"이라는 결과는 같다. 차이는 **언제, 어떤 값으로** 미래를 지우는가이다.
 
-### 3.1 Additive Masking — -∞를 더하는 방식
+| 방식 | 미래를 지우는 방법 | 장점 | 한계 |
+|---|---|---|---|
+| ① 곱셈 후 재정규화 | Softmax 뒤에 0을 곱하고 행 합으로 다시 나눔 (교재 3.5.1의 첫 방법) | 직관적 | 연산이 한 번 더 필요 |
+| ② Additive Masking | Score에 0 또는 -∞를 더한 뒤 Softmax | Padding mask와 **더해서** 합치기 쉬움 | Mask 행렬을 따로 만들어야 함 |
+| ③ Boolean Masking | True/False로 위치를 표시하고 `masked_fill` (**우리 구현**) | 차단 위치가 한눈에 보임 | API마다 True의 의미가 다름 |
+| ④ Mask 없음 (`is_causal=True`) | Mask를 만들지 않고 커널이 위치로 판단 | T×T Mask를 저장하지 않음 | 내부 동작이 보이지 않음 |
 
-**핵심**
-
-- 미래 Token에 해당하는 Attention Score에 음의 무한대(-∞)를 더한다.
-- Softmax 이전에 적용한다.
-- Softmax에서 -∞에 해당하는 값은 0이 된다.
-
-```mermaid
-flowchart LR
-    A["Attention Score"] --> B["미래 위치에 -∞ 적용"]
-    B --> C["Softmax"]
-    C --> D["미래 위치의 Weight = 0"]
-    
-    classDef normal fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef mask fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef result fill:#dcfce7,stroke:#16a34a,color:#14532d
-    
-    class A normal
-    class B mask
-    class C,D result
-```
-
-예시:
+### 2.1 -∞를 쓰는 이유
 
 ```text
-Mask 적용 전
-[2.0, 1.5, 3.0, 2.5]
-
-Mask 적용 후
-[2.0, 1.5, -∞, -∞]
-
-Softmax 결과
-[0.62, 0.38, 0, 0]
+Score          [2.0, 1.5, 3.0, 2.5]
+-∞로 차단      [2.0, 1.5,  -∞,  -∞]  → Softmax [0.62, 0.38, 0.00, 0.00]
+0으로 차단     [2.0, 1.5, 0.0, 0.0]  → Softmax [0.53, 0.32, 0.07, 0.07]   ← 미래로 정보가 샘
 ```
 
-- 미래 Token의 Attention Weight가 0이 된다.
-- 따라서 현재 Token은 미래 Token의 정보를 참고하지 않는다.
+- `exp(-∞) = 0`이므로 차단한 위치의 Weight가 정확히 0이 된다.
+- 0은 "점수가 낮다"는 뜻일 뿐, `exp(0) = 1`이라 Weight가 남는다.
 
-### 3.2 Boolean Masking — True / False로 구분하는 방식
+### 2.2 같은 True, 반대 의미 — Boolean Mask의 함정
 
-**핵심**
+| 사용처 | `True`의 의미 |
+|---|---|
+| 우리 구현 (`masked_fill`) | **가린다** |
+| PyTorch `F.scaled_dot_product_attention`의 `attn_mask` | **참고한다** |
 
-- Boolean 값으로 참고할 위치와 차단할 위치를 구분한다.
-- True와 False의 의미는 사용하는 API에 따라 달라질 수 있다.
-- 내부적으로는 -∞를 더하는 방식이나 이에 상응하는 연산으로 처리될 수 있다.
+- 같은 Boolean Mask를 그대로 넘기면 과거를 가리고 미래만 보는 정반대 결과가 된다.
+- Shape는 맞기 때문에 오류 없이 실행된다. 그래서 `test_future_weights_are_zero` 같은 값 검증이 필요하다.
 
-예시:
+### 2.3 -∞의 함정 — 행 전체가 가려지면
 
-```text
-참고 가능 = True
-참고 불가 = False
+- 한 행이 전부 -∞이면 Softmax의 분모가 0이 되어 `nan`이 나온다.
+- Causal Mask만 쓰면 대각선이 남아 생기지 않는다.
+- Padding Mask를 더하는 경우(예: 왼쪽 Padding)에는 생길 수 있어 주의해야 한다.
 
-[True,  True,  False, False]
-```
-
-```mermaid
-flowchart LR
-    A["Boolean Mask"] --> B["참고 가능 / 불가능 구분"]
-    B --> C["Attention 연산에 적용"]
-    C --> D["미래 Token 차단"]
-    
-    classDef normal fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef process fill:#ede9fe,stroke:#7c3aed,color:#3b0764
-    classDef result fill:#dcfce7,stroke:#16a34a,color:#14532d
-    
-    class A normal
-    class B,C process
-    class D result
-```
-
-- 마스크를 Boolean 값으로 표현하기 때문에 차단할 위치를 직관적으로 구분할 수 있다.
-- 다만 Boolean Mask와 Additive Masking은 완전히 다른 수학적 알고리즘이 아니다.
-- 동일한 차단 규칙을 표현하는 방식이 다르며, 실제 계산 결과는 같아야 한다.
-
-### 3.3 방식 비교
-
-| 비교 항목 | Additive Masking | Boolean Masking |
-|---|---|---|
-| 표현 방식 | 0 또는 -∞ | True 또는 False |
-| 적용 목적 | 미래 Score 차단 | 참고 위치 구분 |
-| 적용 위치 | Softmax 이전 | Attention 연산 내부 |
-| 결과 | 미래 Weight = 0 | 미래 Weight = 0 |
-| 특징 | 수학적 원리가 명확함 | 마스크 표현이 직관적 |
-
-**핵심 결론**
-
-두 방식은 동일한 Causal Mask 규칙을 구현할 수 있다. 따라서 어느 방식이 무조건 더 빠르다고 단정할 수 없으며, 실제 성능은 프레임워크와 연산 커널의 구현에 따라 달라진다.
+**정리**: ①~③은 표현만 다르고 결과는 같다. 하지만 **모두 T×T Score를 만든 뒤 지운다는 한계**가 같다.
 
 ---
 
-## 4. FlashAttention — Attention 연산 최적화
+## 3. FlashAttention — 계산하지 않는 방향
 
-기존 Attention은 Attention Score와 Attention Weight 등의 중간 행렬을 계산하고 GPU 메모리에 저장하는 과정에서 메모리 접근 비용이 발생한다.
+### 3.1 병목은 연산이 아니라 메모리 이동
 
-FlashAttention은 이러한 메모리 접근을 줄이기 위해 Attention을 작은 블록 단위로 나누어 계산한다.
-
-### 4.1 기존 Attention과 FlashAttention
+기존 Attention은 T×T Score와 Weight를 GPU 메모리(HBM)에 썼다가 다시 읽는다. 이 읽고 쓰는 비용이 크다.
 
 ```mermaid
 flowchart TB
-    subgraph A["기존 Attention"]
-        A1["전체 Attention Score 계산"]
-        A2["중간 행렬 저장"]
-        A3["Softmax 및 Weight 계산"]
+    subgraph A["기존 Attention (우리 구현)"]
+        A1["T×T Score 전체 계산"]
+        A2["T×T 행렬을 메모리에 저장"]
+        A3["Mask → Softmax → 가중합"]
         A1 --> A2 --> A3
     end
-    
+
     subgraph B["FlashAttention"]
-        B1["Q, K, V를 작은 블록으로 분할"]
-        B2["블록 단위 Attention 계산"]
+        B1["Q, K, V를 블록으로 분할"]
+        B2["빠른 메모리(SRAM)에서 블록 계산"]
         B3["Online Softmax로 결과 누적"]
         B1 --> B2 --> B3
     end
-    
+
     classDef old fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
     classDef fast fill:#dcfce7,stroke:#16a34a,color:#14532d
-    
+
     class A1,A2,A3 old
     class B1,B2,B3 fast
 ```
 
-| 비교 | 기존 Attention | FlashAttention |
+- **Online Softmax**: 블록을 하나씩 볼 때마다 최댓값과 합을 갱신하며 이어서 계산한다. 그래서 전체 행을 한 번에 펼치지 않아도 같은 결과가 나온다.
+- 결과는 근사가 아니라 **기존 Attention과 같은 값**이다 (exact attention).
+
+### 3.2 Causal과 만나면 — 지우지 않고 건너뛴다
+
+```text
+블록 단위로 본 Causal Attention (블록 4×4)
+
+[계산  건너뜀 건너뜀 건너뜀]
+[계산  계산   건너뜀 건너뜀]
+[계산  계산   계산   건너뜀]
+[계산  계산   계산   계산  ]
+```
+
+- 우리 구현: 대각선 위쪽도 계산한 뒤 -∞로 지운다.
+- FlashAttention(-2): 대각선 위쪽 블록은 **아예 계산하지 않는다.** 대각선에 걸친 블록에서만 Mask를 적용한다.
+- 즉 Mask가 "값을 지우는 연산"에서 **"계산을 생략하는 규칙"**으로 바뀐다.
+
+| 비교 | 우리 구현 | FlashAttention |
 |---|---|---|
-| 계산 방식 | 전체 행렬 중심 | 블록 단위 계산 |
-| 중간 행렬 | GPU 메모리에 저장 | 전체 행렬을 저장하지 않음 |
-| 메모리 접근 | 상대적으로 많음 | 불필요한 접근 감소 |
-| 목적 | Attention 계산 | 계산 속도 및 메모리 효율 개선 |
-
-### 4.2 Causal Attention과의 관계
-
-FlashAttention은 Causal Mask 자체를 대체하는 새로운 마스킹 방식이 아니다.
-
-Causal Mask의 규칙을 유지하면서 Attention 계산을 효율적으로 수행하는 최적화 알고리즘이다.
-
-- Causal Attention: 미래 Token을 참고하지 못하게 제한하는 원리
-- FlashAttention: Attention 계산 과정의 메모리 접근을 줄이는 최적화 방법
-
-즉, **Causal Attention은 무엇을 참고할 수 있는지 결정하고, FlashAttention은 그 계산을 어떻게 효율적으로 수행할지 개선한다.**
+| T×T Score 저장 | 함 | 하지 않음 |
+| 메모리 | T²에 비례 | T에 비례 |
+| 미래 위치 | 계산 후 -∞ | 블록 단위로 건너뜀 |
+| Mask 버퍼 | `context_length²` 크기로 등록 | 필요 없음 |
+| Attention Weight 반환 | 가능 | 전체 행렬을 만들지 않아 불가 |
 
 ---
 
-## 5. 검증 및 비교 결과
+## 4. 우리 코드에 적용했다면 — Trade-off
 
-동일한 입력과 Causal Mask 규칙을 사용해 구현 방식에 따른 결과를 비교한다.
+FlashAttention으로 바꾸는 방법은 한 줄이다.
 
-| 검증 항목 | 확인할 내용 | 결과 |
+```python
+context_vec = F.scaled_dot_product_attention(queries, keys, values, is_causal=True)
+```
+
+하지만 우리 과제에서는 그대로 바꿀 수 없다.
+
+- 우리 테스트는 `return_attention_weights=True`로 Weight를 받아 **행 합 = 1, 미래 Weight = 0, 대각선은 가리지 않음**을 직접 확인한다.
+- FlashAttention은 Weight 행렬을 만들지 않으므로 이 검증을 할 수 없다.
+
+| 선택 | 얻는 것 | 잃는 것 |
 |---|---|---|
-| Additive Masking | 미래 위치의 Score가 -∞로 적용되는가? | 실험 후 기록 |
-| Boolean Masking | 미래 위치가 차단되는가? | 실험 후 기록 |
-| Attention Weight | 미래 위치의 Weight가 0인가? | 실험 후 기록 |
-| 출력 비교 | 두 마스킹 방식의 결과가 일치하는가? | 실험 후 기록 |
-| FlashAttention | 기존 방식과 메모리 및 연산 과정이 어떻게 다른가? | 분석 후 기록 |
+| 우리 구현 (명시적 Mask) | Weight를 보고 검증·시각화 가능 | 긴 문장에서 메모리 T² |
+| FlashAttention | 속도, 메모리 T | Weight를 볼 수 없음 |
 
-### 5.1 실험 시 주의사항
+**제안하는 방향**: 학습·검증 단계는 명시적 Mask로 정확성을 확인하고, 이후 같은 입력에서 두 방식의 출력이 같은지 비교한 뒤 FlashAttention으로 교체한다.
 
-- Boolean Mask와 Additive Masking은 동일한 조건에서 결과가 같아야 한다.
-- 부동소수점 연산 특성상 출력값에 미세한 차이가 발생할 수 있다.
-- FlashAttention은 하드웨어, 입력 크기, 프레임워크에 따라 실제 사용되는 커널과 성능이 달라질 수 있다.
-- FlashAttention을 사용했다고 가정하지 말고 실제 실행 환경에서 적용 여부를 확인해야 한다.
+---
+
+## 5. 검증 상태
+
+| 항목 | 확인할 내용 | 상태 |
+|---|---|---|
+| Boolean Masking (우리 구현) | 미래 Weight = 0, 행 합 = 1, 대각선 유지 | 확인함: `tests/test_attention_practice.py`, `tests/test_attention.py` 통과 |
+| 미래 차단 | 미래 Token을 바꿔도 과거 출력이 그대로인가 | 확인함: `test_changing_future_does_not_change_past` |
+| Additive Masking | 우리 구현과 출력이 같은가 | 미실험 |
+| FlashAttention | 우리 구현과 출력이 같은가 (`is_causal=True`) | 미실험 |
+| 속도·메모리 | T를 늘릴 때 차이 | 미실험 (GPU 필요) |
+
+### 5.1 실험한다면 주의할 점
+
+- 실행 환경이 CPU 버전 PyTorch라 GPU용 FlashAttention 커널의 효과는 측정할 수 없다.
+- `scaled_dot_product_attention`을 불렀다고 FlashAttention이 쓰였다고 가정하면 안 된다. 하드웨어·dtype·입력 크기에 따라 다른 커널이 선택된다.
+- 부동소수점 특성상 출력값에 미세한 차이가 생길 수 있으므로 `torch.allclose`로 비교한다.
+- 성능 수치를 인용할 때는 논문의 값임을 밝힌다.
 
 ---
 
 ## 6. 결론
 
-이번 발표에서는 Causal Attention의 핵심인 미래 Token 차단 원리를 살펴보고, 이를 구현하는 Additive Masking과 Boolean Masking을 비교한다.
-
-두 방식은 표현 방법에 차이가 있지만 동일한 마스킹 결과를 만들 수 있다.
-
-또한 FlashAttention은 마스킹 규칙을 바꾸는 기술이 아니라, Attention 계산 과정에서 발생하는 메모리 접근을 줄여 효율을 개선하는 기술이다.
-
-**핵심 정리**
-
-1. Causal Attention은 미래 Token의 정보가 현재 Token에 유입되는 것을 방지한다.
-2. Additive Masking과 Boolean Masking은 마스킹 규칙을 표현하고 적용하는 방식에 차이가 있다.
-3. FlashAttention은 Causal Mask를 유지하면서 Attention 연산의 메모리 효율을 개선한다.
+1. Causal Attention은 미래 Token의 정보가 현재 Token에 들어오는 것을 막는다.
+2. 곱셈·Additive·Boolean 방식은 표현만 다를 뿐 같은 결과를 만들고, 모두 T×T Score를 만든 뒤 지운다.
+3. FlashAttention은 Mask 규칙은 그대로 두고, 계산 순서를 바꿔 **지울 계산을 처음부터 하지 않는다.**
+4. 대신 Attention Weight를 볼 수 없으므로, **검증 가능성과 효율 사이의 선택**이 된다.
 
 ---
 
@@ -282,9 +219,8 @@ Causal Mask의 규칙을 유지하면서 Attention 계산을 효율적으로 수
 
 | 시간 | 내용 | 핵심 |
 |---|---|---|
-| 0:00~0:40 | Causal Attention | 미래 Token을 차단해야 하는 이유 |
-| 0:40~1:20 | Causal Mask | 마스킹 행렬과 동작 원리 |
-| 1:20~2:40 | 마스킹 방식 비교 | Additive Masking vs Boolean Masking |
-| 2:40~3:20 | FlashAttention | 메모리 접근 최적화 |
-| 3:20~4:00 | 결과 및 결론 | 방식별 차이와 핵심 정리 |
-
+| 0:00~0:40 | 우리가 만든 Causal Attention | -∞ Mask 세 줄, "절반을 계산하고 버린다" |
+| 0:40~1:40 | 마스킹 방식 비교 | 네 방식, -∞를 쓰는 이유, True 의미가 반대인 함정 |
+| 1:40~2:50 | FlashAttention | 메모리 이동이 병목, 블록 계산, 대각선 위 블록 건너뛰기 |
+| 2:50~3:30 | 우리 코드에 적용했다면 | Weight 검증 vs 속도·메모리 Trade-off |
+| 3:30~4:00 | 결론 | 지우는 Mask에서 건너뛰는 계산으로 |
