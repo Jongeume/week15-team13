@@ -101,10 +101,8 @@
 | --- | --- | --- |
 | 교재 3.1~3.4, 3.5.1 | attention score, weight, context vector, causal mask | `tests/test_attention_practice.py` |
 | 교재 3.5.2~3.5.3, 3.6.1~3.6.2 | dropout, multi-head attention | `tests/test_attention.py` |
-| 교재 3.6.1~  3.6.2 |  |  |
 | 교재 4.1~4.5 | LayerNorm, GELU, FeedForward, shortcut 연결 | `tests/test_model.py` |
 | ChatGPT | 소단원별 문제 풀이, Causal Mask 시각화 |  |
-| ChatGPT | 소단원별 문제 풀이 |  |
 | Claude | attention 함수 구현 | `tests/test_attention_practice.py` 10개 통과, `selfcheck.py --day 4` |
 | Claude | forward 구현 | `tests/test_attention.py` 12개 통과, `selfcheck.py --day 5` |
 | Claude | 세 부품 구현 | `tests/test_model.py` Day 6 대상 13개 통과, `selfcheck.py --day 6` |
@@ -113,3 +111,33 @@
 1. attention score의 (i, j)는 무엇을 뜻하는가?
 2. Day 4의 attention 함수를 head마다 반복 호출하지 않고 한 번에 쓸 수 있는 이유는 무엇인가?
 3. LayerNorm은 어떤 값들을 묶어 평균과 분산을 계산하며, 그 이유는 무엇인가?
+
+
+## Day 4 - 2026-12-08
+
+### 오늘 구현한 것
+- 읽은 범위: 교재 4.6~4.7, 5.1(5.1.1~5.1.3), 5.2, 5.4 (GPTModel, language modeling loss, greedy generation)
+- `src/model.py`: `GPTModel.forward`, `generate_text_simple` (Claude가 구현, 코드 옆에 주석 작성)
+- `src/train.py`: `calc_loss_batch` (Claude가 구현, 코드 옆에 주석 작성)
+
+### 오늘 확인한 shape와 수식
+- `in_idx (B, T)` → `tok_emb (B, T, C)` + `pos_emb (T, C)` → `drop_emb` → `trf_blocks` → `final_norm` → `out_head` → logits `(B, T, V)`
+- position index: `torch.arange(T, device=in_idx.device)`
+- loss: logits `flatten(0, 1)` → `(B*T, V)`, target `flatten()` → `(B*T)`, `F.cross_entropy`
+- 학습 전 loss는 `ln(vocab_size)` 근처 (vocab 300이면 약 5.7)
+- greedy 생성: 뒤쪽 `context_size`개만 입력 → 마지막 위치 logits → `argmax` → 이어 붙임
+- shape trace (SMOKE_CONFIG, batch=2, seq_len=8): input `(2, 8)` → logits `(2, 8, 300)`, 파라미터 140,160개
+
+### 막힌 지점과 해결 과정
+
+
+### 참고 기록
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 4.6~4.7, 5.1, 5.2, 5.4 | GPTModel, 텍스트 생성, loss 계산 | `tests/test_model.py`, `tests/test_train.py` |
+| Claude | GPTModel, 생성, loss 구현 | 테스트 28개 통과, `selfcheck.py --day 7 --trace` |
+
+### 코드 없이 답할 질문 3개
+1. final_norm 출력과 out_head의 logits는 각각 무엇을 표현하는가?
+2. 학습 전 loss가 ln(vocab_size) 근처인 이유는 무엇인가?
+3. tiny-batch overfit이 확인하는 것과 확인하지 못하는 것은 무엇인가?
