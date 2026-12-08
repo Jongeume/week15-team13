@@ -1613,3 +1613,324 @@ context_vec = context_vec.contiguous().view(B,T,self.d_out)
 ### 다음 학습 항목
 
 - [ ] Day 6 LayerNorm · FeedForward · TransformerBlock
+
+## Day 6 - 2026-12-08 — LayerNorm · FeedForward · TransformerBlock
+
+- 책 : 4.1~4.5 (읽지 않음, 코드 탑다운)
+- 확인 : `python tools/selfcheck.py --day 6`
+- 근거 : ChatGPT 대화 (개념 · Python/PyTorch 호출 구조) · Claude 대화 (12-08, 코드 탑다운 · selfcheck 채점) (개인 옵시디언 볼트)
+
+> [!NOTE]
+> **1분 복습**
+> 1. LayerNorm = 토큰 벡터 하나의 C 개 feature 를 묶어 (`dim=-1`, 편향 분산) 정규화 → scale · shift. 층을 지나며 흔들리는 스케일을 다음 모듈 입력 전에 되돌린다
+> 2. attention 은 토큰 **사이**를 섞고, FeedForward 는 토큰 **안** feature 를 C → 4C → C 로 따로 비선형 변환한다
+> 3. 블록 = `x + drop(att(norm1(x)))` → `x + drop(ff(norm2(x)))`. shortcut 은 원소끼리 더하므로 shape (B, T, C) 가 같아야 한다
+
+### 오늘 직접 구현한 것
+
+- [x] `LayerNorm.forward`
+- [x] `FeedForward.__init__`의 `self.layers`
+- [x] `TransformerBlock.forward`
+
+### 테스트 결과
+
+- 명령 : `python tools/selfcheck.py --day 6`
+- 결과 : `13 passed in 3.85s`
+- 내가 돌린 것 : `pytest tests/test_model.py -v -k "LayerNorm or FeedForward or TransformerBlock"` → `13 passed, 8 deselected in 3.08s`
+	- LayerNorm 4/4 · FeedForward 4/4 · TransformerBlock 5/5
+- Claude 가 다시 돌린 것 : `-k LayerNorm` 4 passed · `-k FeedForward` 4 passed · Day 6 + attention 테스트 25 passed
+
+### 오늘 확인한 shape와 수식
+
+x 의 shape = (B, T, C)
+- B : batch, 한 번에 넣는 문장 수
+- T : 토큰 위치 수 (문장 길이)
+- C : feature 수 = `emb_dim`
+- 토큰 하나 = `x[b, t]`, shape (C,)
+
+| 연산 | 입력 shape | 출력 shape |
+|---|---|---|
+| `x.mean(dim=-1, keepdim=True)` | (B, T, C) | (B, T, 1) |
+| `x.var(dim=-1, keepdim=True, unbiased=False)` | (B, T, C) | (B, T, 1) |
+| `self.scale`, `self.shift` | — | (C,) — feature 마다 하나, 브로드캐스팅 |
+| LayerNorm 전체 | (B, T, C) | (B, T, C) |
+| FFN 첫 Linear | (B, T, C) | (B, T, 4C) |
+| GELU | (B, T, 4C) | (B, T, 4C) |
+| FFN 둘째 Linear | (B, T, 4C) | (B, T, C) |
+| `self.att` | (B, T, C) | (B, T, C) |
+| TransformerBlock | (B, T, C) | (B, T, C) |
+
+$$\text{LN}(x) = \text{scale} \cdot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \text{shift}$$
+
+**작은 예시 손계산**
+
+- LayerNorm : 토큰 벡터 x = [1, 2, 3, 6]
+	- 평균 = 3
+	- 편향 분산 = (4 + 1 + 0 + 9) / 4 = 3.5
+	- 표준편차 ≈ 1.871
+	- 결과 ≈ [−1.07, −0.53, 0, 1.60]
+- FFN 파라미터 수 (Smoke, C = 64)
+	- 64 × 256 + 256 = 16,640
+	- 256 × 64 + 64 = 16,448
+	- 합 33,088
+
+**반드시 성립해야 하는 조건**
+
+- LayerNorm 출력의 마지막 축 평균 ≈ 0, 표준편차 ≈ 1
+- `nn.LayerNorm(eps=1e-5)` 과 같은 값 (편향 분산)
+- scale=2, shift=1 이면 출력 평균 = 1
+- 크기가 다른 두 샘플이 각각 따로 정규화됨 (batch 가 아니라 feature 축)
+- FFN 가운데 크기 = 4 × emb_dim, 비선형, 토큰끼리 독립
+- 블록 입출력 shape 같음, 출력 ≠ 입력
+- 변환 결과가 0 이면 출력 = 입력 (shortcut)
+- 블록을 지나도 causal 유지, eval 모드에서 결과 같음
+
+### 막힌 지점과 해결 과정
+
+실행 중 고친 버그는 하나(모듈 호출 때 입력 누락)다. 나머지는 개념 · Python 문법 혼동이었다.
+
+| # | 막힌 것 | 원인 | 해결 |
+|---|---|---|---|
+| 1 | `self.att()` · `self.drop_shortcut()` 를 입력 없이 호출 ★ | 객체 생성(`__init__`)과 실행(`forward`)을 혼동 | 실행 때는 앞 연산의 결과 텐서를 넘긴다 |
+| 2 | 정규화한 값을 scale · shift 로 다시 바꾸면 정규화와 충돌하지 않나 | 두 연산의 목적을 하나로 봄 | 정규화 = 학습 안정성, scale · shift = Loss 를 줄이는 쪽으로 표현을 조정할 자유도 |
+| 3 | 어떤 feature 가 학습에 유리한지 모델은 어떻게 아나 | feature 를 평가하는 기준이 따로 있다고 생각 | 기준은 없다. 최종 Loss 의 gradient 로 모든 파라미터가 갱신된다 |
+| 4 | Linear 는 차원 확장용 레이어인가 | Linear 자체의 역할과 FFN 안 사용 목적을 혼동 | Linear = feature 를 가중치 · 편향으로 조합. 입출력 차원 설정에 따라 확장 · 유지 · 축소 |
+| 5 | `GELU()` 에 입력이 없는데 어떻게 계산되나, Linear 결과를 변수에 안 담는데 어떻게 이어지나 | 객체 생성과 실행을 분리해 보지 않음 | `nn.Sequential` 이 등록된 모듈을 순서대로 호출한다 (`__call__` → `forward`) |
+| 6 | 선언하지 않은 `self.layers` 를 어떻게 쓰나 | Java 처럼 속성을 미리 선언해야 한다고 생각 | Python 은 `self.속성 = 값` 으로 속성을 만든다 |
+| 7 | (B, T, C) 가 토큰 하나의 shape 인가 | x 전체와 토큰 하나 `x[b, t]` 를 구분하지 않음 | (B, T, C) 는 입력 전체, 토큰 하나는 (C,) |
+| 8 | "값의 크기가 불안정" 의 값이 무엇인가 | 정규화 대상을 막연히 이해함 | 토큰 벡터 안 C 개 숫자의 스케일(분산) |
+| 9 | 층을 지난다 = feature 층을 지난다? | 층(layer)과 feature 축을 혼동 | 층 = 블록 · att · ff 를 하나씩 지나는 단계 |
+| 10 | selfcheck 3번에서 shortcut 의 목적만 답함 | 질문의 "같은 크기" 를 놓침 | x + f(x) 는 원소끼리 더하기라 shape 가 같아야 함 |
+
+<details>
+<summary><b>1. 모듈 호출 때 입력 텐서 누락 (실제 버그)</b></summary>
+
+**증상** : `TransformerBlock.forward` 에서 `self.att()` · `self.drop_shortcut()` 를 괄호만 붙여 호출
+
+**원인** : `__init__` 에서 `MultiHeadAttention(...)` 으로 **객체를 만드는 것**과, `forward` 에서 그 객체에 **텐서를 넣어 실행하는 것**을 같은 일로 봄
+
+**해결**
+
+```python
+# 전
+x = self.att()
+```
+
+```python
+# 후
+x = self.att(x)
+```
+
+**다음 단서** : 모듈 호출 줄마다 "무엇을 넣고 무엇을 받는가" 를 확인한다. 객체 생성은 `__init__` 에서 한 번, 실행은 `forward` 에서 매번
+
+**근거** : ChatGPT 대화 (Day 6)
+
+</details>
+
+<details>
+<summary><b>9. 층과 feature 축을 혼동</b></summary>
+
+**증상** : "층을 지난다는 게 feature 층을 지나는 거 맞지?"
+
+**원인** : LayerNorm 이 feature 축(C)을 묶는다는 것과, 값이 "층마다" 불안정해진다는 것을 같은 축 이야기로 읽음
+
+**해결**
+
+```text
+x (B, T, C)
+ → 블록 1   (층 1)   att → ff
+ → 블록 2   (층 2)   att → ff
+ → …
+```
+
+- 층 = 세로 방향. 블록을 차례로 지나는 것. shape 는 그대로, 값만 바뀐다
+- feature = 가로 방향. 벡터 하나 안의 C 칸
+- LayerNorm 은 층마다 들어가기 직전에, 토큰 하나의 C 칸을 묶어 스케일을 다시 맞춘다
+
+**다음 단서** : "어느 축" 이 헷갈리면 → shape 를 쓰고 그 연산이 어느 축에 `dim=` 을 거는지 본다
+
+**근거** : Claude 대화 (12-08)
+
+</details>
+
+<details>
+<summary><b>10. selfcheck 3번 — 질문이 묻는 것을 놓침</b></summary>
+
+**증상** : "같은 크기여야 하는 이유" 를 물었는데 "shortcut 이 왜 필요한가" 를 답함
+
+**원인** : shortcut 의 목적(그래디언트 전달)과 그 목적이 성립하는 조건(같은 shape)을 한 번에 연결하지 않음
+
+**해결** : 연결 고리
+1. shortcut 은 `x + f(x)`, 원소끼리 더하기 → shape 같아야 함
+2. 크기를 맞추려 x 에 Linear 를 끼우면 "변환 없이 가는 길" 이 아니게 됨 → ∂y/∂x 의 1 이 사라짐
+3. 그래서 attention `d_out` 과 FFN 마지막 Linear 가 모두 `emb_dim` 으로 돌아옴
+
+**다음 단서** : 답을 쓴 뒤 질문의 핵심 단어("같은 크기")가 답에 들어 있는지 확인한다
+
+**근거** : Claude 채점 (12-08)
+
+</details>
+
+### 참고 기록
+
+| 출처 (교재 · 동료 · AI) | 무엇을 참고했는가 | 먼저 시도한 것 | 직접 검증한 방법 |
+|---|---|---|---|
+| ChatGPT | TransformerBlock 흐름 · 부품별 존재 목적, Python 객체 · PyTorch 호출 구조 | TODO 직접 작성 | PyTorch 소스의 `_call_impl` 과 테스트 코드를 직접 읽음 |
+| Claude | 빈칸별 지킬 조건 (축 · 편향 분산 · 순서), 개념 질문 채점 | docstring · 테스트를 읽고 직접 구현 | `pytest -k` 로 빈칸마다 테스트, `selfcheck --day 6` |
+| Day 6 개념 노트 | LayerNorm 식, 손계산, 블록 흐름 | — | 손계산 값과 노트 대조 |
+
+- 힌트 (`HINTS.md`) : 사용 단계 기록 없음
+- REPORT.md 용 : 교재 선행 읽기 생략, 코드 · 테스트 중심. TODO 3개 직접 작성, PyTorch 내부 소스 · 테스트 코드 직접 확인, 단위 테스트 13개 통과
+
+### 추가 개념 (ChatGPT 대화에서)
+
+#### LayerNorm 의 scale · shift
+
+- 정의 : 정규화 뒤 feature 마다 곱하는 크기(scale) · 더하는 기준점(shift). 학습 파라미터
+- 왜 중요한가 : 평균 0 · 분산 1 이 최종 표현에 늘 최적인 것은 아니다. 정규화는 학습 안정성을, scale · shift 는 정규화 뒤 표현의 유연성을 맡는다
+- ⚠️ 정규화로 지운 토큰별 평균 · 스케일을 그대로 복원하는 것은 아니다. feature 마다 하나라 모든 토큰에 같이 적용된다
+- 갱신 : Weight · Bias 처럼 역전파로 gradient 를 받고 Optimizer 가 갱신한다. 기준은 다음 토큰 예측 Cross-Entropy Loss 하나
+
+#### FFN 차원 확장
+
+- 정의 : C → 4C 로 펼쳐 중간 feature 를 많이 만들고, 각각에 비선형을 건 뒤 C 로 되돌린다
+- 왜 중요한가 : 새 정보가 들어오는 게 아니라 기존 정보를 가공할 **연산 공간**이 넓어진다
+- 4배 : 수학적 조건이 아니라 표현 능력과 연산 · 메모리 비용을 맞춘 설계 선택
+
+#### Linear 의 정체
+
+- 정의 : 기존 feature 를 학습 가능한 Weight · Bias 로 조합해 새 벡터를 만든다
+- 쓰이는 곳
+	- QKV Projection : 목적별 벡터 만들기
+	- out_proj : head 결과 재조합
+	- FFN 첫 Linear : 확장 / 둘째 Linear : 재조합 · 복원
+
+#### Dropout vs LayerNorm
+
+- Dropout : 학습 때 활성값 일부를 무작위로 0, 남은 값은 1/(1 − p) 배. 평가 때는 그대로 통과. 목적 = 과적합 완화 (regularization)
+- LayerNorm : 목적 = 학습 안정화 (normalization)
+
+#### Python 객체 · PyTorch 호출 구조
+
+- `self.속성 = 값` : 인스턴스 속성을 만들고 초기화한다. 미리 선언하지 않는다
+- `super().__init__()` : 부모 `nn.Module` 초기화. 하위 모듈 · 파라미터 등록에 필요
+- 생성과 실행의 분리
+	- `ff = FeedForward(cfg)` : 객체 생성, 레이어 · 파라미터 초기화
+	- `out = ff(x)` : 객체 호출, 실제 텐서 연산
+- 호출 흐름 (hook · tracing 없을 때, 설치된 PyTorch 소스로 확인)
+
+```text
+ff(x) → nn.Module.__call__ → _call_impl → forward_call = self.forward → forward_call(x) → 자식 클래스 forward
+```
+
+- 객체 관계
+
+```text
+GPTModel
+ └─ TransformerBlock
+     ├─ MultiHeadAttention
+     ├─ FeedForward
+     │   └─ Sequential ─ Linear · GELU · Linear
+     ├─ LayerNorm 1 · LayerNorm 2
+     └─ Dropout
+```
+
+#### 주요 API
+
+| API | 역할 |
+|---|---|
+| `x.mean(dim=-1, keepdim=True)` | 마지막 차원 평균, 축 유지 |
+| `x.var(..., unbiased=False)` | N 으로 나누는 분산 |
+| `torch.sqrt()` | 제곱근 |
+| `nn.Parameter()` | 학습 파라미터 등록 |
+| `nn.Sequential()` | 하위 모듈 등록 · 순서대로 실행 |
+| `torch.allclose()` | 허용 오차 안에서 텐서 비교 (테스트) |
+
+### 코드 없이 답할 질문
+
+#### Q1. LayerNorm은 어떤 값들을 묶어 평균과 분산을 계산하며, 그 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - 토큰 하나의 C 개 feature 를 묶어 평균과 분산을 계산해 정규화한다.
+> - 신경망의 층이 깊어질수록 반복적인 벡터 변환으로 인해 feature 수치의 스케일이 불안정해질 수 있다. 따라서 LayerNorm 을 통해 각 토큰 벡터의 feature 수치를 정규화하여 다음 모듈에 전달되는 입력의 스케일을 안정화하고, 신경망의 학습 안정성을 높인다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 왜 batch 가 아니라 토큰 하나로 묶나? (설계 이유)**
+	- 다른 문장이나 batch 크기에 영향을 받지 않고, 토큰마다 자기 스케일에 맞춰 정규화된다.
+	- `test_normalizes_feature_not_batch` : 크기가 100배 다른 두 샘플이 각각 평균 0 이 돼야 한다.
+
+- **② 스케일이 흔들리면 무엇이 문제인가? (원인)**
+	- 블록마다 x + f(x) 로 값이 쌓이고 가중치가 곱해져 분산이 커지거나 작아진다.
+	- attention 점수가 커지면 softmax 가 한 토큰에 몰려 기울기가 0 에 가까워진다 (Day 4 √D 와 같은 문제).
+
+- **③ scale=2, shift=1 일 때 출력 평균은 왜 1 인가? (동작 원리)**
+	- 정규화 직후 평균은 0 이다.
+	- 2 × 0 + 1 = 1. scale · shift 는 정규화 뒤 모델이 필요한 크기 · 위치를 다시 학습하게 하는 장치다.
+
+- **④ 정규화했는데 scale · shift 로 다시 바꾸면 충돌하지 않나? (설계 의도)**
+	- 정규화는 학습 안정성, scale · shift 는 정규화 뒤 표현의 유연성을 맡는다.
+	- 평균 0 · 분산 1 이 최종 표현에 늘 최적은 아니므로, Loss 를 줄이는 방향으로 크기 · 기준점을 학습하게 한다.
+
+- **⑤ 분산은 왜 편향 분산인가? (구현 조건)**
+	- n 으로 나누는 분산을 써야 `nn.LayerNorm` 과 값이 같다. 기본값(n − 1)을 쓰면 `test_matches_torch_layernorm` 에서 실패한다.
+
+</details>
+
+#### Q2. attention과 FeedForward 중 token 사이 정보를 섞는 모듈은 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - attention 은 토큰 간 관계를 계산해 정보를 교환하고 문맥을 반영하며, FFN 은 각 토큰의 feature 를 독립적으로 비선형 변환한다.
+> - 따라서 토큰 사이 정보를 섞는 모듈은 attention 이다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 코드에서 근거는? (동작 원리)**
+	- attention 은 (T, T) weight 로 Value 를 가중합한다 → 위치 t 출력에 다른 위치 값이 들어간다.
+	- FFN 의 Linear 는 마지막 축 C 에만 작용한다 → T 축 위치끼리 만나지 않는다.
+	- `test_tokens_are_transformed_independently` 가 확인한다.
+
+- **② FFN 이 섞지 않는데 블록 출력의 각 토큰이 문맥을 담는 이유는? (연결)**
+	- FFN 은 attention 이 이미 섞은 결과(+ shortcut)를 입력으로 받는다.
+	- 문맥은 attention 이 모으고, FFN 은 모인 문맥을 토큰마다 새 feature 로 가공한다.
+
+- **③ FFN 은 왜 feature 차원을 4배로 늘리나? (설계)**
+	- 중간 feature 를 많이 만들고 각각에 비선형을 걸어 복잡한 관계를 학습하게 하기 위해서다.
+	- 새 정보가 생기는 게 아니라 가공할 연산 공간이 넓어진다. 4배는 성능과 비용을 맞춘 선택이다.
+
+</details>
+
+#### Q3. shortcut(residual) 연결에서 입력과 변환 결과가 같은 표현 크기를 가져야 하는 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - shortcut 은 x + f(x) 로 원소끼리 더하므로 두 값의 shape (B, T, C) 가 같아야 한다.
+> - 크기가 같아야 x 가 변환 없이 그대로 더해지고, 이 우회 경로로 그래디언트가 직접 전달되어 층이 깊어져도 사라지지 않는다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① shortcut 은 왜 필요한가? (존재 이유 — 처음 쓴 답)**
+	- 깊은 신경망의 역전파에서 그래디언트가 여러 변환을 거치며 지나치게 작거나 커질 수 있다.
+	- shortcut 은 변환 모듈을 우회하는 길로 그래디언트를 직접 전달한다. y = x + f(x) 에서 ∂y/∂x = 1 + ∂f/∂x 라 1 만큼은 그대로 전달된다.
+
+- **② 크기가 다르면 어떻게 되나? (반례)**
+	- 더할 수 없거나 엉뚱하게 브로드캐스팅된다.
+	- 맞추려고 x 에 Linear 를 끼우면 항등 경로가 깨져 ∂y/∂x 의 1 이 사라진다.
+
+- **③ FFN 이 C → 4C 로 늘렸다가 다시 C 로 줄이는 이유를 shortcut 과 연결하면? (설계)**
+	- 넓은 공간에서 비선형 변환한 뒤, shortcut 에 더할 수 있도록 입력과 같은 C 로 돌아와야 한다.
+	- attention 도 같은 이유로 `d_out = emb_dim` 이다.
+
+- **④ shortcut 이 gradient 소실을 완전히 막나? (한계)**
+	- 아니다. 직접 전달 경로를 만들어 소실을 완화할 뿐, 모든 gradient 의 안정성을 보장하거나 폭주를 막지는 않는다.
+
+</details>
+
+### 다음 학습 항목
+
+- [ ] Day 7 GPTModel · loss · 생성 — `GPTModel.forward` → `generate_text_simple` → `calc_loss_batch`
