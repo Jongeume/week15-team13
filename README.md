@@ -182,28 +182,7 @@ Score `[2.0, 1.5, 3.0, 2.5]`에서 뒤의 두 칸이 미래라고 하고, **Soft
 
 기존 Attention은 T×T Score와 Weight를 GPU 메모리(HBM)에 썼다가 다시 읽는다. 이 읽고 쓰는 비용이 크다.
 
-```mermaid
-flowchart TB
-    subgraph A["기존 Attention (우리 구현)"]
-        A1["T×T Score 전체 계산"]
-        A2["T×T 행렬을 메모리(HBM)에 저장"]
-        A3["Mask → Softmax → 가중합"]
-        A1 --> A2 --> A3
-    end
-
-    subgraph B["FlashAttention"]
-        B1["Q, K, V를 블록으로 분할"]
-        B2["빠른 메모리(SRAM)에서 블록 계산"]
-        B3["Online Softmax로 결과 누적"]
-        B1 --> B2 --> B3
-    end
-
-    classDef old fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
-    classDef fast fill:#dcfce7,stroke:#16a34a,color:#14532d
-
-    class A1,A2,A3 old
-    class B1,B2,B3 fast
-```
+![기존 Attention과 FlashAttention의 계산 흐름](docs/images/flash-vs-standard.svg)
 
 T×T Score를 저장하는 데 필요한 메모리 (계산 예시 : fp16, 헤드 1개, 배치 1개)
 
