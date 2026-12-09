@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 310" width="1000" height="310" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="310" rx="14" fill="#ffffff"/>
+
+  <!-- 왼쪽: 명시적 Mask -->
+  <rect x="30" y="24" width="360" height="56" rx="10" fill="#fde68a" stroke="#d97706" stroke-width="2"/>
+  <text x="210" y="59" text-anchor="middle" font-size="20" font-weight="700" fill="#78350f">① 명시적 Mask (우리 구현)</text>
+
+  <rect x="30" y="96" width="360" height="56" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="210" y="131" text-anchor="middle" font-size="18" fill="#78350f"><tspan fill="#16a34a" font-weight="700">✓</tspan> Weight를 직접 확인</text>
+
+  <rect x="30" y="168" width="360" height="56" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="210" y="203" text-anchor="middle" font-size="18" fill="#78350f"><tspan fill="#16a34a" font-weight="700">✓</tspan> 행 합·미래 Weight 검사</text>
+
+  <rect x="30" y="240" width="360" height="56" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="210" y="275" text-anchor="middle" font-size="18" fill="#78350f"><tspan fill="#dc2626" font-weight="700">✗</tspan> T×T 중간 행렬 부담</text>
+
+  <!-- 오른쪽: FlashAttention -->
+  <rect x="610" y="24" width="360" height="56" rx="10" fill="#bbf7d0" stroke="#16a34a" stroke-width="2"/>
+  <text x="790" y="59" text-anchor="middle" font-size="20" font-weight="700" fill="#14532d">② FlashAttention</text>
+
+  <rect x="610" y="96" width="360" height="56" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="790" y="131" text-anchor="middle" font-size="18" fill="#14532d"><tspan fill="#16a34a" font-weight="700">✓</tspan> 속도·중간 메모리 절감</text>
+
+  <rect x="610" y="168" width="360" height="56" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="790" y="203" text-anchor="middle" font-size="18" fill="#14532d"><tspan fill="#16a34a" font-weight="700">✓</tspan> 출력 기준 검증 가능</text>
+
+  <rect x="610" y="240" width="360" height="56" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="790" y="275" text-anchor="middle" font-size="18" fill="#14532d"><tspan fill="#dc2626" font-weight="700">✗</tspan> Weight를 직접 볼 수 없음</text>
+
+  <!-- 가운데 연결선 -->
+  <line x1="400" y1="160" x2="600" y2="160" stroke="#475569" stroke-width="2.5" marker-start="url(#ah)" marker-end="url(#ah)"/>
+  <text x="500" y="136" text-anchor="middle" font-size="15" fill="#334155">출력(Context Vector)을</text>
+  <text x="500" y="190" text-anchor="middle" font-size="15" fill="#334155">allclose로 비교</text>
+</svg>

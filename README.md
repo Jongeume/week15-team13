@@ -255,28 +255,7 @@ context_vec = F.scaled_dot_product_attention(queries, keys, values, is_causal=Tr
 
 이 줄은 FlashAttention을 **직접 호출하는 것이 아니다.** GPU, dtype, 입력 크기 같은 조건이 맞을 때 PyTorch가 FlashAttention 커널을 선택할 수 있을 뿐이다.
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 600}}}%%
-flowchart LR
-    subgraph A["① 명시적 Mask (우리 구현)"]
-        direction TB
-        A1["✅ Weight를 직접 확인"]
-        A2["✅ 행 합·미래 Weight 검사"]
-        A3["❌ T×T 중간 행렬 부담"]
-    end
-    subgraph B["② FlashAttention"]
-        direction TB
-        B1["✅ 속도·중간 메모리 절감"]
-        B2["✅ 출력 기준 검증 가능"]
-        B3["❌ Weight를 직접 볼 수 없음"]
-    end
-    A <-- "출력(Context Vector)을 allclose로 비교" --> B
-
-    classDef explicit fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef flash fill:#dcfce7,stroke:#16a34a,color:#14532d
-    class A1,A2,A3 explicit
-    class B1,B2,B3 flash
-```
+![명시적 Mask와 FlashAttention의 Trade-off](docs/images/tradeoff.svg)
 
 - 학습·디버깅처럼 Weight가 필요하면 ①, 같은 출력임을 확인한 뒤 긴 입력의 속도·메모리가 중요하면 ②를 쓴다.
 
