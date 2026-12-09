@@ -282,7 +282,7 @@ flowchart TD
 ### 결론
 
 1. Causal Attention은 미래 Token의 정보가 현재 Token에 들어오는 것을 막는다.
-2. 곱셈·Boolean·Additive 방식은 표현과 적용 시점만 다를 뿐 같은 결과를 만들고, 모두 T×T Score를 만든 뒤 지운다.
+2. 곱셈·Boolean·Additive 방식은 표현과 적용 시점(Softmax 전·후)만 다를 뿐 같은 결과를 만들고, 모두 T×T Score를 전부 만든 뒤 미래를 처리한다.
 3. FlashAttention은 마스킹 방식이 아니라 커널 최적화다. Mask 규칙은 그대로 두고 계산 순서를 바꿔, **지울 계산과 메모리 이동을 처음부터 줄인다.**
 4. 대신 Attention Weight를 직접 볼 수 없으므로, **Weight 기반 검증을 출력 기반 검증으로 바꿔야 하는 trade-off**가 생긴다.
 
