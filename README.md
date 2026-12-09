@@ -95,7 +95,7 @@ attn_weights = torch.softmax(attn_scores / D ** 0.5, dim=-1)  # exp(-∞) = 0
 | 곱셈 후 재정규화 | 0/1 행렬 | Softmax 뒤에 곱하고 행 합으로 다시 나눔 | T×T 전체 |
 | Boolean Masking (**우리 구현**) | True/False (`context_length²` 버퍼) | True 위치를 -∞로 채운 뒤 Softmax | T×T 전체 |
 | Additive Masking | 0/-∞ 행렬 | Score에 더한 뒤 Softmax | T×T 전체 |
-| FlashAttention | 저장하지 않음 | 블록 단위로 계산, 미래 블록은 건너뜀 | 필요한 블록만 |
+| FlashAttention | Mask 행렬을 저장하지 않음 (위치로 판단) | 블록 단위로 계산, 미래 블록은 건너뜀 | 필요한 블록만 (T×T Score·Weight 전체를 중간 결과로 저장하지 않음) |
 
 - Boolean과 Additive는 서로 다른 알고리즘이 아니다. 우리 구현도 **Boolean으로 표현하고 -∞로 적용**한다.
 - PyTorch의 `F.scaled_dot_product_attention`도 Boolean Mask를 Additive Mask 형태로 바꿔 처리할 수 있다.
