@@ -256,20 +256,18 @@ context_vec = F.scaled_dot_product_attention(queries, keys, values, is_causal=Tr
 이 줄은 FlashAttention을 **직접 호출하는 것이 아니다.** GPU, dtype, 입력 크기 같은 조건이 맞을 때 PyTorch가 FlashAttention 커널을 선택할 수 있을 뿐이다.
 
 ```mermaid
-flowchart TD
-    Q["어떤 구현을 쓸까?"] --> C1{"attention weight로<br/>검증·시각화가 필요한가?"}
-    C1 -- "예" --> E["명시적 Mask (우리 구현)<br/>✅ weight 확인 가능<br/>❌ T×T 중간 행렬 부담"]
-    C1 -- "아니오" --> C2{"긴 입력에서<br/>속도·메모리가 중요한가?"}
-    C2 -- "예" --> F["FlashAttention<br/>✅ 속도, 중간 메모리 감소<br/>❌ weight를 직접 볼 수 없음"]
-    C2 -- "아니오" --> E
+flowchart LR
+    A["① 명시적 Mask (우리 구현)<br/>✅ Weight를 직접 확인<br/>✅ 행 합·미래 Weight 검사<br/>❌ T×T 중간 행렬 부담"]
+    B["② FlashAttention<br/>✅ 속도·중간 메모리 절감<br/>✅ 출력 기준 검증 가능<br/>❌ Weight를 직접 볼 수 없음"]
+    A <-- "출력(Context Vector)을<br/>allclose로 비교" --> B
 
-    classDef q fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef explicit fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef flash fill:#dcfce7,stroke:#16a34a,color:#14532d
-    class Q,C1,C2 q
-    class E explicit
-    class F flash
+    class A explicit
+    class B flash
 ```
+
+- 학습·디버깅처럼 Weight가 필요하면 ①, 같은 출력임을 확인한 뒤 긴 입력의 속도·메모리가 중요하면 ②를 쓴다.
 
 우리 과제에서 그대로 바꿀 수 없는 이유
 
