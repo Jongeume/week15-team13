@@ -128,7 +128,38 @@ class GPTModel(nn.Module):
         - 위치 인덱스는 0..T-1입니다. 입력과 같은 device에 만들어야 GPU에서 오류가 나지 않습니다.
         - logits는 softmax 전 점수입니다. loss는 train.py의 calc_loss_batch에서 계산합니다.
         """
-        raise NotImplementedError("GPTModel.forward를 구현하세요.")
+
+        # 1. 입력 시퀀스의 길이 추출
+        _ , T = in_idx.shape
+
+        # 2. Token ID에 대응하는 임베딩 벡터 조회
+        # (B, T) -> (B, T, C)
+        tok_embeds = self.tok_emb(in_idx)
+
+        # 3. 위치 인덱스 생성 및 위치 임베딩 벡터 조회
+        # (T, ) -> (T, C)
+        pos_idx = torch.arange(T, device=in_idx.device)
+        pos_embeds = self.pos_emb(pos_idx)
+
+        # 4. 토큰 정보와 위치 정보 결합 (Broadcasting)
+        # (B, T, C) + (T, C) -> (B, T, C)
+        input_embeds = tok_embeds + pos_embeds
+
+        # 5. 과적합 방지를 위한 Embedding Dropout 적용
+        drop_embeds = self.drop_emb(input_embeds)
+
+        # 6. TransformerBlock 을 순차적으로 실행하여 문맥 정보 반영
+        context_embeds = self.trf_blocks(drop_embeds)
+
+        # 7. 출력 Head에 전달하기 전 feature 정규화
+        norm_embeds = self.final_norm(context_embeds)
+
+        # 8. 각 토큰 위치의 벡터를 다음 토큰에 대한 어휘별 예측 점수로 변환
+        # (B, T, C) -> (B, T, V)
+        logits = self.out_head(norm_embeds)
+
+        # softmax를 적용하지 않은 예측 점수 반환
+        return logits
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
@@ -147,4 +178,14 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
     생성 중에는 gradient가 필요 없으므로 torch.no_grad()로 감쌉니다.
     temperature/top-k를 붙인 확장판은 train.py의 generate()로 제공됩니다.
     """
-    raise NotImplementedError("generate_text_simple을 구현하세요.")
+    for _ in range(max_new_tokens):
+        idx_cond = idx[:, -context_size:]
+    
+        with torch.no_grad():
+            logits = model(idx_cond)
+        last_logits = logits[:,-1,:]
+
+        next_idx = torch.argmax(last_logits, dim=-1, keepdim=True)
+        idx = torch.cat((idx,next_idx), dim=1)
+    
+    return idx
