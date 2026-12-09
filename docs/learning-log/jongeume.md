@@ -1934,3 +1934,479 @@ GPTModel
 ### 다음 학습 항목
 
 - [ ] Day 7 GPTModel · loss · 생성 — `GPTModel.forward` → `generate_text_simple` → `calc_loss_batch`
+
+## Day 7 - 2026-12-09 — GPTModel · loss · 생성
+
+- 책 : 4.6~4.7, 5.1.1~5.1.3, 5.2, 5.4 (읽지 않음, 코드 탑다운)
+- 확인 : `python tools/selfcheck.py --day 7 --trace`
+- 근거 : W15 메모 12-09 10:18 칸 (selfcheck 개념 공부) · ChatGPT 대화 (코드 탑다운 · 코드 리뷰) (개인 옵시디언 볼트)
+
+> [!NOTE]
+> **1분 복습**
+> 1. token ID (B, T) → tok_emb + pos_emb (브로드캐스팅) → drop_emb → trf_blocks → final_norm → out_head → logits (B, T, V). logits 는 softmax 전 점수
+> 2. loss : logits `flatten(0, 1)` → (B·T, V), target `flatten()` → (B·T,) → `cross_entropy`. 학습 전에는 ≈ ln V
+> 3. greedy 생성 : 뒤 context_size 개 자르기 → 마지막 위치 logits → `argmax(keepdim=True)` (B, 1) → `cat(dim=1)`, `no_grad` 안에서
+
+### 오늘 직접 구현한 것
+
+- [x] `GPTModel.forward`
+- [x] `generate_text_simple`
+- [x] `calc_loss_batch`
+- [ ] Smoke 실행 (노트북)
+
+### 테스트 결과
+
+- 명령 : `python tools/selfcheck.py --day 7`
+- 내가 돌린 결과 : `28 passed in 8.21s`
+- Claude 가 다시 돌린 결과 : `--day 7` → `28 passed in 9.31s`, `--day 7 --trace` → `28 passed in 13.68s`
+
+**`--trace` 출력** (SMOKE_CONFIG, batch = 2, seq_len = 8)
+
+| 단계 | shape |
+|---|---|
+| input ids | (2, 8) |
+| tok_emb | (2, 8, 64) |
+| pos_emb | (8, 64) |
+| tok + pos | (2, 8, 64) |
+| trf_blocks[0] · [1] | (2, 8, 64) |
+| final_norm | (2, 8, 64) |
+| out_head (logits) | (2, 8, 300) |
+
+- 파라미터 수 : 140,160
+
+### 오늘 확인한 shape와 수식
+
+테스트 설정 (GPT_CONFIG_TEST) : V = 200, context_length = 32, C = 32, H = 4, n_layers = 2
+
+| 연산 | 입력 shape | 출력 shape |
+|---|---|---|
+| `self.tok_emb(in_idx)` | (B, T) | (B, T, C) |
+| `torch.arange(T, device=in_idx.device)` | — | (T,) |
+| `self.pos_emb(pos_idx)` | (T,) | (T, C) |
+| tok + pos | (B, T, C) + (T, C) | (B, T, C) |
+| `trf_blocks` · `final_norm` | (B, T, C) | (B, T, C) |
+| `out_head` | (B, T, C) | (B, T, V) |
+| `logits.flatten(0, 1)` | (B, T, V) | (B·T, V) |
+| `target.flatten()` | (B, T) | (B·T,) |
+| `cross_entropy` | (B·T, V), (B·T,) | 스칼라 |
+| `idx[:, -context_size:]` | (B, T) | (B, ≤ context_size) |
+| `logits[:, -1, :]` | (B, T, V) | (B, V) |
+| `argmax(dim=-1, keepdim=True)` | (B, V) | (B, 1) |
+| `torch.cat((idx, next_idx), dim=1)` | (B, T), (B, 1) | (B, T + 1) |
+
+$$\mathcal{L} = -\frac{1}{N}\sum_{n=1}^{N} \log \text{softmax}(z_n)_{y_n}, \quad N = B \cdot T$$
+
+**작은 예시 손계산**
+
+- 초기 loss : V = 200, 정답 확률 1/200 = 0.005 → −ln(1/200) = ln 200 ≈ 5.30
+- cross entropy : V = 3, logits = [2, 1, 0], 정답 = 0
+	- softmax = e² / (e² + e + 1) ≈ 7.39 / 11.11 ≈ 0.665
+	- loss = −ln 0.665 ≈ 0.41
+- greedy 생성 (context_size = 3)
+	- idx = [5, 8, 2, 9] → 자르기 [8, 2, 9] → 마지막 위치 최대 = 4 → [5, 8, 2, 9, 4]
+
+**반드시 성립해야 하는 조건**
+
+- logits shape = (B, T, vocab_size)
+- 위치가 바뀌면 출력이 바뀐다 (pos_emb 사용)
+- 모든 블록과 final_norm 을 거친다, 모든 파라미터가 gradient 를 받는다
+- loss = 직접 계산한 cross entropy, 학습 전 ≈ ln V
+- input · target 위치 정렬이 맞다
+- 작은 batch 하나를 200 step 반복하면 loss 가 처음의 30% 이하로 떨어진다
+- 생성 결과 shape = (B, T + max_new_tokens), 같은 입력이면 같은 결과
+- 생성이 마지막 위치의 argmax 를 고르고, context window 를 넘지 않는다
+
+### 대화에서 추적한 예시 (ChatGPT)
+
+> [!NOTE]
+> 실제 출력과 설명용 예시를 구분했다. 설명용은 표시해 두었다
+
+#### GPTModel.forward — 실제로 찍어 본 shape (테스트 설정)
+
+| 데이터 | shape |
+|---|---|
+| `in_idx` | (2, 8) |
+| `tok_emb.weight` | (200, 32) |
+| `tok_embeds` | (2, 8, 32) |
+| `pos_idx` | (8,) — 0 ~ 7 |
+| `pos_emb.weight` | (32, 32) — 위치 32개 × 32차원 |
+| `pos_embeds` | (8, 32) |
+| `norm_embeds` | (2, 8, 32) |
+| `out_head.weight` | (200, 32) |
+| `logits` | (2, 8, 200) |
+
+- (2, 8, 32) + (8, 32) 는 브로드캐스팅으로 더해진다
+- `out_head` 안 계산은 (2, 8, 32) @ (32, 200) — 가중치 (200, 32) 를 전치해서 곱한다
+
+#### calc_loss_batch — shape 흐름
+
+| 연산 | shape |
+|---|---|
+| 순전파 | (2, 8) → (2, 8, 200) |
+| logits flatten | (2, 8, 200) → (16, 200) |
+| target flatten | (2, 8) → (16,) |
+| cross entropy | 16 개 위치의 loss → 평균 → 스칼라 |
+
+- 설명용 : 위치별 loss 합 7.6 + 7.4 = 15.0 → 15.0 / 16 = 0.9375
+
+#### generate_text_simple — 실제로 찍어 본 값
+
+| 데이터 | 결과 |
+|---|---|
+| `logits` | (1, 4, 200) |
+| `last_logits` | (1, 200) |
+| 최대 점수 | 1.6622 |
+| 최대 점수의 인덱스 = 다음 토큰 ID | 152 |
+| `next_idx` | (1, 1) — `tensor(152)` |
+
+- 152 는 점수가 아니라 **토큰 ID** 다
+- 다른 실행에서 `tensor(100)` 이 나왔다. 두 출력이 달라진 이유는 기록 없음
+- 설명용 : [10, 20, 30, 40] (1, 4) → [.., 152] (1, 5) → [.., 152, 87] (1, 6) → 최종 (B, T + max_new_tokens)
+
+### 막힌 지점과 해결 과정
+
+★ = 실제 실행 오류 · 테스트 실패. ☆ = 코드 검토에서 찾은 오류. 나머지는 개념 · 문법 혼동
+
+| # | 막힌 것 | 원인 | 해결 |
+|---|---|---|---|
+| 1 | Token ID 에서 32차원 feature 가 어디서 생기나 (`in_idx` 정체 · Embedding 조회 · 모듈 vs `.weight`) | 입력과 생성자에서 만든 가중치 행렬의 관계를 모름 | `in_idx` = Token ID (B, T). `tok_emb.weight` (200, 32) 의 행을 ID 로 조회 |
+| 2 | `B, T` 꺼내기, `.shape` vs `.shape()` | 텐서 자체와 shape, 속성과 메서드를 혼동 | `_, T = in_idx.shape` (속성) |
+| 3 | 위치 임베딩은 무엇을 조회하나 | 위치 인덱스의 목적이 불명확 | `torch.arange(T)` 로 0 ~ T−1 → `pos_emb.weight` 행 조회 → 브로드캐스팅 더하기 |
+| 4 | 32차원 벡터에서 점수 200개가 나오는 과정, 200 이 feature 인가 | 문맥 feature(C) 와 어휘 점수(V) 를 혼동, 행렬곱 shape 가 안 맞는다고 생각 | `out_head.weight` (200, 32) 를 모든 위치가 공유, 전치해서 곱함. 200 = 어휘 크기 |
+| 5 | logits (2, 8, 200) 와 target (2, 8) 로 어떻게 loss 를 내나 | target 을 정답 벡터로 보고 전치 · 행렬곱을 생각함 | target = 정답 ID. `flatten` 으로 (16, 200) · (16,) → 정답 ID 의 확률로 loss |
+| 6 | ★ `NameError: name 'F' is not defined` | `torch.nn.functional` 을 `F` 로 import 하지 않음 | 전체 경로 `torch.nn.functional.cross_entropy` 로 호출 |
+| 7 | ★ `test_temperature_zero_is_greedy` 실패 (`1 failed, 6 passed`) | `generate_text_simple` 이 아직 미구현 | 구현 후 28 passed. 실패가 지금 함수 탓인지 미구현 함수 탓인지 먼저 구분 |
+| 8 | `idx` vs `idx_cond`, 왜 마지막 위치만 쓰나 | 전체 시퀀스와 모델 입력의 차이, 위치별 예측의 의미가 불명확 | `idx` 는 계속 길어지고, 모델에는 뒤 context_size 개만. 마지막 위치가 아직 없는 다음 토큰 예측 |
+| 9 | argmax 결과는 점수인가 ID 인가, 반환 shape, 변수 이름 | 최댓값과 인덱스, 토큰 하나 shape 와 전체 반환 shape 를 혼동 | argmax = 최댓값의 **인덱스** = 토큰 ID. 이름을 `next_idx` 로 정함 |
+| 10 | ☆ 반복문 안에 자르기만 있고 `return torch.cat(...)` 이 밖에 있음 | 토큰 하나를 만드는 전 과정이 매 반복 실행돼야 한다는 것을 구조에 반영 못 함 | 순전파 ~ cat 을 반복문 안으로, `idx = cat(...)`, 반복 뒤 `return idx` |
+| 11 | device 를 왜 맞춰야 하나 | 근본 이유가 불명확 | CPU · GPU 메모리가 다르고 PyTorch 는 자동으로 옮기지 않음 |
+| 12 | tiny-batch overfit 그래프 · 용어 | 축을 모름, 반복 학습을 "사전학습", 일반화를 "새 데이터를 학습하는 능력" 으로 표현 | X = step, Y = loss. "반복 학습" · "학습하지 않은 데이터에 대한 예측 능력" 으로 정정 |
+
+<details>
+<summary><b>1. Token ID 에서 feature 가 어디서 생기나 (가장 오래 막힘)</b></summary>
+
+**증상** : "아니근데 진짜 하나도 무슨과정인지 이해가 안가 인지가 아예안돼"
+
+**내 가설** : 입력 텐서의 모양에서 feature 차원이 생긴다
+
+**시도** : 입력 shape 와 가중치 shape 를 찍음 → (2, 8) 과 (200, 32) → Token ID 로 행을 조회하는 것임을 이해
+
+**원인** : 입력 데이터와 `__init__` 에서 만든 가중치 행렬의 관계를 보지 못함. 모듈(`self.tok_emb`)과 그 안의 가중치(`.weight`)도 구분하지 못함
+
+**해결**
+
+```python
+_, T = in_idx.shape
+tok_embeds = self.tok_emb(in_idx)   # (2, 8) → (2, 8, 32), weight 의 행 조회
+```
+
+**다음 단서** : 새 차원이 나타나면 → 생성자에서 정의한 모듈의 `.weight.shape` 부터 본다
+
+**근거** : ChatGPT 대화 (Day 7)
+
+</details>
+
+<details>
+<summary><b>2. out_head 의 200 은 무엇인가</b></summary>
+
+**증상** : "이게 각 토큰당 32차원 벡터의 가중치 벡터가 200개씩 있고 그걸 내적하여 한토큰당 어휘사전 (200개) 의 예측점수가 들어있다 이거냐" · "여기서 200이 토큰이 아니고 feature아냐?"
+
+**내 가설** : 토큰 위치마다 따로 가중치 벡터 200개가 있다 / 200 은 문맥 feature 다
+
+**원인** : 문맥 feature 축(C = 32)과 어휘 점수 축(V = 200)을 구분하지 못함
+
+**해결**
+- `out_head.weight` (200, 32) = 32차원 가중치 벡터 200개, **모든 위치가 공유**
+- 위치마다 문맥 벡터와 200개를 각각 내적 → 어휘별 점수 200개
+- `nn.Linear` 는 가중치를 전치해서 곱한다 : (2, 8, 32) @ (32, 200)
+
+**다음 단서** : `nn.Linear` 의 `in_features` · `out_features` · `weight.shape` 를 각각 찍는다
+
+**근거** : ChatGPT 대화 (Day 7)
+
+</details>
+
+<details>
+<summary><b>3. logits 와 target 의 shape 가 다른데 loss 는?</b></summary>
+
+**증상** : logits (2, 8, 200), target (2, 8) — 어떻게 계산하나
+
+**내 가설** : target 을 전치해서 logits 와 행렬곱한다
+
+**원인** : target 을 정답의 feature 벡터처럼 봄
+
+**해결** : logits = 모든 후보의 점수, target = 정답 ID 하나. 펼친 뒤 정답 ID 위치의 확률로 loss
+
+```python
+flat_logits = model(input_batch).flatten(0, 1)   # (16, 200)
+flat_targets = target_batch.flatten()            # (16,)
+loss = torch.nn.functional.cross_entropy(flat_logits, flat_targets)
+```
+
+**다음 단서** : loss 함수에 넘기는 텐서는 shape 와 함께 **저장된 값의 의미**(점수 vs ID)를 확인한다
+
+**근거** : ChatGPT 대화 (Day 7)
+
+</details>
+
+<details>
+<summary><b>4. ★ NameError: name 'F' is not defined</b></summary>
+
+**증상** : `F.cross_entropy()` 호출 때 실행 오류
+
+```text
+NameError: name 'F' is not defined
+```
+
+**원인** : `train.py` 에 `import torch.nn.functional as F` 가 없음
+
+**해결**
+
+```python
+# 전
+loss = F.cross_entropy(flat_logits, flat_targets)
+```
+
+```python
+# 후 (저장소 최종 코드)
+loss = torch.nn.functional.cross_entropy(flat_logits, flat_targets)
+```
+
+⚠️ ChatGPT 정리는 "import 추가" 로 적었지만, 저장소 최종 코드는 import 없이 전체 경로로 호출한다
+
+**다음 단서** : `NameError` → 그 이름의 선언 · import 부터 확인한다
+
+**근거** : ChatGPT 대화 (Day 7) · `src/train.py`
+
+</details>
+
+<details>
+<summary><b>5. argmax 결과는 점수인가 토큰 ID 인가</b></summary>
+
+**증상** : "그럼 여기서 가장 큰 토큰이란건 도대체 어디있는거야"
+
+**내 가설** : argmax 가 가장 큰 점수를 돌려준다
+
+**시도** : `last_logits` 출력 → 최대 점수 1.6622, argmax → `tensor(152)` 비교
+
+**해결** : argmax 는 최댓값 자체가 아니라 그 **인덱스** 를 준다. 인덱스 = 어휘 사전의 토큰 ID
+
+**내 말로 (원문)** : "가장큰 토큰 점수가 아니라, 가장 점수가 큰 토큰 ID 가 정확한거지 그럼?"
+
+**다음 단서** : 값이 필요하면 `max()`, 위치(ID)가 필요하면 `argmax()`
+
+**근거** : ChatGPT 대화 (Day 7)
+
+</details>
+
+<details>
+<summary><b>6. ☆ generate 반복문 범위 · return 위치</b></summary>
+
+**증상** : 실행 오류는 없음. 코드 검토에서 토큰이 한 번만 붙는 구조임을 발견
+
+**원인** : 토큰 하나를 만드는 전 과정(자르기 → 순전파 → 마지막 위치 → argmax → 붙이기)이 매 반복 실행돼야 한다는 것을 코드 구조에 반영하지 못함
+
+**해결**
+
+```python
+# 전
+for _ in range(max_new_tokens):
+    idx_cond = idx[:, -context_size:]
+with torch.no_grad():
+    logits = model(idx_cond)
+last_logits = logits[:, -1, :]
+next_idx = torch.argmax(last_logits, dim=-1, keepdim=True)
+return torch.cat((idx, next_idx), dim=1)
+```
+
+```python
+# 후 (저장소 최종 코드)
+for _ in range(max_new_tokens):
+    idx_cond = idx[:, -context_size:]
+    with torch.no_grad():
+        logits = model(idx_cond)
+    last_logits = logits[:, -1, :]
+    next_idx = torch.argmax(last_logits, dim=-1, keepdim=True)
+    idx = torch.cat((idx, next_idx), dim=1)
+return idx
+```
+
+**다음 단서** : 반복문 안에서 갱신한 값이 다음 반복의 입력으로 들어가는지 본다
+
+**근거** : ChatGPT 코드 리뷰 (Day 7) · `src/model.py`
+
+</details>
+
+### 참고 기록
+
+| 출처 (교재 · 동료 · AI) | 무엇을 참고했는가 | 먼저 시도한 것 | 직접 검증한 방법 |
+|---|---|---|---|
+| 과제 요구사항 · docstring | 구현 대상, forward 흐름, loss shape 처리, 생성 4단계 | 전체 흐름 파악 후 직접 구현 | `print` 로 텐서 · shape 출력 |
+| `GPTModel.__init__` | Embedding · 블록 · out_head 정의 | 입력과 가중치 관계 파악 | `.weight.shape` 출력 |
+| ChatGPT | 모듈 역할 · 연산 인과관계 설명, flatten · argmax · cat 사용법, 반복문 코드 리뷰 | 질문과 가설을 먼저 제시, 코드 직접 작성 | 내 말로 재설명, 디버깅 출력, 테스트 |
+| `tests/test_train.py` | loss · 생성 검증 | loss 함수 구현 | `6 passed, 1 failed` 확인 |
+| `tools/selfcheck.py` | Day 7 전체 검증 | TODO 3개 구현 | `28 passed` |
+| Claude | 빈칸별 흐름 안내, selfcheck 채점 | — | `selfcheck --day 7 --trace` |
+
+- 교재 · PyTorch 공식 문서 : 직접 읽은 기록 없음
+- 힌트 (`HINTS.md`) : 기록 없음
+- REPORT.md 용
+	- 검증 결과 : selfcheck 28 passed. 초기 loss 이론값 ln 200 ≈ 5.30. 실제 초기 loss · tiny-batch overfit loss 곡선은 측정 기록 없음 (테스트 `test_can_memorize_one_batch` 는 통과 : 200 step 뒤 처음의 30% 이하)
+	- 오류와 해결 : `NameError: F` → 전체 경로 호출 / 생성 미구현 테스트 실패 → 구현 / 반복문 범위 → 리뷰로 수정
+
+### 추가 개념 (ChatGPT 대화에서)
+
+#### 모듈과 가중치
+
+- `nn.Embedding`
+	- 정의 : 정수 인덱스로 내부 가중치 행렬의 **행을 조회**한다
+	- 왜 중요한가 : Token ID · 위치 인덱스를 학습 가능한 벡터로 바꾼다
+- `nn.Linear`
+	- 정의 : 가중치 (out, in) 를 전치해 곱하는 선형 변환 `x @ W.T`
+	- 왜 중요한가 : out_head 에서 문맥 벡터 (C) → 어휘 점수 (V)
+- `.weight` · `.shape`
+	- 정의 : 모듈 안 학습 가중치 텐서 / 텐서의 차원 크기 (속성, 괄호 없음)
+	- 왜 중요한가 : 모듈 자체와 실제 연산에 쓰는 가중치를 구분하고, 연산 전후 구조를 확인한다
+
+#### 입력 만들기
+
+- `torch.arange(T, device=...)` : 0 ~ T−1 위치 인덱스를 만든다
+- `device` · `.to(device)` : 텐서가 있는 장치. 다르면 연산 오류, PyTorch 는 자동으로 옮기지 않는다
+- 브로드캐스팅 : (B, T, C) + (T, C) — 부족한 B 축을 암묵적으로 늘려 모든 문장에 같은 위치 벡터를 더한다
+
+#### 점수 · 확률 · loss
+
+- logits : softmax 전 점수. 학습에서는 loss 에, 생성에서는 다음 토큰 선택에 쓴다
+- softmax : logits 를 합 1 인 확률 분포로 바꾼다
+- `flatten(0, 1)` / `flatten()` : 0 ~ 1 축 합치기 → (B·T, V) / 전부 합치기 → (B·T,)
+- `F.cross_entropy(logits, target)` : 점수와 정답 **클래스 인덱스**를 받아, 정답 확률의 −log 평균을 낸다 (softmax 는 안에서)
+
+#### 생성
+
+- context window : 모델이 한 번에 받는 최대 길이. `idx[:, -context_size:]` 로 최근 문맥만 넘긴다
+- `logits[:, -1, :]` : 마지막 위치 = 아직 없는 다음 토큰의 예측
+- `torch.no_grad()` : gradient 추적을 끈다. 갱신이 없는 생성에서 메모리 · 계산 절약
+- `torch.argmax(..., keepdim=True)` : 최댓값의 **인덱스**, 축을 1 로 남겨 (B, 1)
+- `torch.cat((idx, next_idx), dim=1)` : 새 텐서를 **반환**한다 → 다시 `idx` 에 저장해야 다음 반복에 쓰인다
+- greedy generation : 매 단계 가장 높은 점수 토큰을 고른다
+
+#### 학습 검증
+
+- tiny-batch overfit : 같은 작은 batch 를 반복 학습해 일부러 과적합 → loss 가 줄면 순전파 ~ 갱신이 연결됨. 일반화는 모름
+- 일반화 성능 : 학습하지 않은 데이터에 대한 예측 능력
+
+### 아직 확인하지 않은 것
+
+- 실제 초기 loss 측정값과 ln V 비교
+- tiny-batch overfit 의 실제 loss 곡선
+- Smoke 학습 실행 결과
+- `model.eval()` / `model.train()` 차이, `optimizer.zero_grad() → backward() → step()` 를 코드에서 직접 찾아 설명하기 (요구사항에 있음)
+
+### 코드 없이 답할 질문
+
+#### Q1. final_norm 출력과 out_head의 logits는 각각 무엇을 표현하는가?
+
+> [!NOTE]
+> **핵심 답변**
+> - `final_norm` 은 문맥 정보가 반영된 각 토큰 벡터를 정규화한 결과이며, `out_head` 의 Logits 는 해당 문맥 벡터를 기반으로 계산한 다음 토큰 후보별 예측 점수이다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 문맥 정보는 어디서 반영되는가?**
+	- TransformerBlock 을 거치면서 반영된다.
+
+- **② 어휘별 예측 점수는 어떻게 계산하는가?**
+	- 각 문맥 벡터를 어휘 사전 크기(V)만큼 존재하는 가중치 벡터와 각각 내적하여 계산한다.
+
+- **③ 왜 어휘 사전 크기만큼 예측 점수를 생성하는가?**
+	- 어휘 사전에 등록된 모든 토큰이 다음 토큰의 예측 후보이기 때문이다.
+
+- **④ Logits 는 확률인가?**
+	- 아니다. Softmax 를 적용하기 전의 예측 점수이다.
+
+- **⑤ 각 토큰마다 별도의 가중치 행렬이 존재하는가?**
+	- 아니다. 모든 토큰 위치에서 동일한 Output Head 의 가중치 행렬을 공유한다.
+
+</details>
+
+#### Q2. position index가 input과 같은 device에 있어야 하는 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - Position Embedding 조회 시 Device 불일치로 인한 연산 오류를 방지하기 위해 `pos_idx` 를 입력과 동일한 Device 에 생성한다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① Device 가 다르면 왜 연산 오류가 발생하는가?**
+	- CPU 와 GPU 는 서로 다른 메모리 공간을 사용하며, PyTorch 는 일반적으로 연산에 필요한 Tensor 를 자동으로 이동시키지 않기 때문이다.
+
+- **② `pos_idx` 와 직접 연산하는 대상은 무엇인가?**
+	- Position Embedding 의 가중치 행렬이다.
+
+- **③ 왜 가중치가 아닌 입력의 Device 를 기준으로 하는가?**
+	- 모델과 입력이 이미 동일한 Device 에 있다는 전제하에 위치 인덱스를 생성하기 때문이다.
+
+</details>
+
+#### Q3. 학습 전 loss가 ln(vocab_size) 근처인 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - 학습 전 모델의 예측 확률이 균등 분포에 가깝다고 가정하면 정답 토큰의 확률은 1/V 이며, Cross-Entropy 를 적용하면 Loss 는 ln(V) 가 되기 때문이다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 왜 균등한 확률을 가정하는가?**
+	- 학습 전에는 정답 토큰을 구별하는 능력이 형성되지 않았기 때문이다.
+
+- **② 정답 토큰의 확률이 왜 1/V 인가?**
+	- V 개의 토큰 후보에 동일한 확률을 부여한다고 가정하기 때문이다.
+
+- **③ 왜 ln(V) 가 되는가?**
+	- Cross-Entropy 는 정답 확률에 음의 로그를 적용하며, 로그의 성질에 의해 −ln(1/V) = ln(V) 가 성립한다.
+
+- **④ 어휘 사전의 크기가 200 이라면 초기 Loss 는 얼마인가?**
+	- ln(200) ≈ 5.30 이다.
+
+- **⑤ 왜 정확히 일치하지 않고 근처의 값이 나오는가?**
+	- 무작위로 초기화된 가중치로 인해 Logits 가 서로 다를 수 있으며, Softmax 결과도 완전히 균등하지 않기 때문이다.
+
+> [!NOTE]
+> 표현 수정
+> "학습 전 Logits 가 모두 0 근처이다" 는 빼고, 균등 확률을 가정한 이론적 기준값으로 설명했다. 초기화 방식과 모델 구조에 따라 Logits 분포가 달라질 수 있기 때문이다.
+
+</details>
+
+#### Q4. tiny-batch overfit이 확인하는 것과 확인하지 못하는 것은 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - Tiny-batch Overfit 은 동일한 소량의 데이터를 반복 학습하여 Loss 감소를 통해 기본적인 학습 기능의 정상 동작을 검증하지만, 일반화 성능은 확인할 수 없다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 왜 의도적으로 과적합을 유도하는가?**
+	- 작은 데이터조차 학습하지 못한다면 복잡한 데이터를 학습하기 전에 학습 파이프라인의 문제를 점검해야 하기 때문이다.
+
+- **② Loss 감소를 통해 구체적으로 무엇을 확인하는가?**
+	- 순전파 → 손실 계산 → 역전파 → 파라미터 갱신이 연결되어 실제로 학습이 이루어지는지 확인한다.
+
+- **③ 그래프의 X축과 Y축은 무엇인가?**
+	- X축은 학습 반복 횟수(Step), Y축은 Cross-Entropy Loss 이다.
+
+- **④ 왜 일반화 성능은 확인할 수 없는가?**
+	- 학습에 사용한 동일한 데이터만 검증 대상으로 삼기 때문이다.
+
+- **⑤ 일반화 성능이란 무엇인가?**
+	- 학습하지 않은 새로운 데이터에 대해서도 올바르게 예측하는 능력이다.
+
+</details>
+
+### 다음 학습 항목
+
+- [ ] Smoke 실행 (노트북 Day 7)
+- [ ] Day 8 감성 분류 · Light 실행
