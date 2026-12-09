@@ -11,22 +11,7 @@
 
 ## 0. 도입 — 이 주제를 고른 이유
 
-```mermaid
-flowchart LR
-    D1["📖 Day 4~5<br/>Causal Attention 공부<br/>FlashAttention을 알게 됨"] --> D2["✅ Day 8<br/>과제 완료"]
-    D2 --> D3["🛠 구현 시도 계획"]
-    D3 --> D4["⏰ 시간 관계상<br/>구현은 못 함"]
-    D4 --> D5["⭐ 공부한 것 자체가<br/>우리의 차별점"]
-
-    classDef study fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef done fill:#dcfce7,stroke:#16a34a,color:#14532d
-    classDef miss fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef point fill:#ede9fe,stroke:#7c3aed,color:#3b0764
-    class D1 study
-    class D2 done
-    class D3,D4 miss
-    class D5 point
-```
+![이 주제를 고른 이유](docs/images/intro-flow.svg)
 
 - 이 발표는 직접 구현한 Day 4~5의 Attention을 기준으로 한다.
 - FlashAttention은 구현하지 않았고, "이 방향으로 바꿨다면 무엇이 달라졌을까"를 분석한다.
@@ -35,18 +20,7 @@ flowchart LR
 
 ## 1. 전체 흐름
 
-```mermaid
-flowchart LR
-    X["입력 x<br/>(B, T, d_in)"] --> QKV["Q, K, V<br/>(B, H, T, D)"] --> S["Score<br/>(B, H, T, T)"] --> M["Causal Mask<br/>미래 = -∞"] --> SM["Softmax / √D<br/>Weight (B, H, T, T)"] --> O["Value 가중합<br/>(B, T, d_out)"]
-    SM -. "Weight 반환<br/>(검증용)" .-> V["테스트<br/>행 합 = 1 · 미래 = 0"]
-
-    classDef fwd fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef mask fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef test fill:#dcfce7,stroke:#16a34a,color:#14532d
-    class X,QKV,S,SM,O fwd
-    class M mask
-    class V test
-```
+![전체 흐름](docs/images/forward-flow.svg)
 
 - 실선 : Forward · 점선 : 검증을 위한 Weight 반환 · 노란색 : 이 발표의 주제인 Mask
 - 우리 코드의 핵심 세 줄 (`src/attention_practice.py`, `src/attention.py`)
@@ -109,13 +83,7 @@ attn_weights = torch.softmax(attn_scores / D ** 0.5, dim=-1)  # exp(-∞) = 0
 - 차이는 **무엇으로 표현하고(True/False, 0/-∞) 언제 적용하는가(Softmax 전, 후)**
 - 짚을 것 세 가지 : -∞를 쓰는 이유 · True의 의미 · 행 전체가 가려지는 경우
 
-```mermaid
-flowchart LR
-    A["3.1 -∞<br/>왜 0이 아닌가"] --> B["3.2 True의 의미<br/>API마다 반대"] --> C["3.3 nan<br/>행 전체가 가려지면"]
-
-    classDef step fill:#ede9fe,stroke:#7c3aed,color:#3b0764
-    class A,B,C step
-```
+![마스킹 비교에서 짚을 것](docs/images/checks-flow.svg)
 
 ---
 ### 3.1 -∞ — 값의 처리
