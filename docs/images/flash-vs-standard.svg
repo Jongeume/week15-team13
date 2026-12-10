@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 344" width="1000" height="344" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="344" rx="14" fill="#ffffff"/>
+  <rect x="20" y="20" width="460" height="304" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2"/>
+  <text x="250" y="52" text-anchor="middle" font-size="20" font-weight="700" fill="#1e293b">기존 Attention (우리 구현)</text>
+  <rect x="50" y="76" width="400" height="56" rx="4" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text x="250.0" y="111" text-anchor="middle" font-size="18" fill="#7f1d1d">T×T Score 전체 계산</text>
+  <rect x="50" y="160" width="400" height="56" rx="4" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text x="250.0" y="195" text-anchor="middle" font-size="18" fill="#7f1d1d">T×T 행렬을 메모리(HBM)에 저장</text>
+  <rect x="50" y="244" width="400" height="56" rx="4" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text x="250.0" y="279" text-anchor="middle" font-size="18" fill="#7f1d1d">Mask → Softmax → 가중합</text>
+  <line x1="250" y1="132" x2="250" y2="158" stroke="#475569" stroke-width="2.5" marker-end="url(#ah)"/>
+  <line x1="250" y1="216" x2="250" y2="242" stroke="#475569" stroke-width="2.5" marker-end="url(#ah)"/>
+  <rect x="520" y="20" width="460" height="304" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2"/>
+  <text x="750" y="52" text-anchor="middle" font-size="20" font-weight="700" fill="#1e293b">FlashAttention</text>
+  <rect x="550" y="76" width="400" height="56" rx="4" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="750.0" y="111" text-anchor="middle" font-size="18" fill="#14532d">Q, K, V를 블록으로 분할</text>
+  <rect x="550" y="160" width="400" height="56" rx="4" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="750.0" y="195" text-anchor="middle" font-size="18" fill="#14532d">빠른 메모리(SRAM)에서 블록 계산</text>
+  <rect x="550" y="244" width="400" height="56" rx="4" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="750.0" y="279" text-anchor="middle" font-size="18" fill="#14532d">Online Softmax로 결과 누적</text>
+  <line x1="750" y1="132" x2="750" y2="158" stroke="#475569" stroke-width="2.5" marker-end="url(#ah)"/>
+  <line x1="750" y1="216" x2="750" y2="242" stroke="#475569" stroke-width="2.5" marker-end="url(#ah)"/>
+</svg>
