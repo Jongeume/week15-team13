@@ -37,7 +37,10 @@ class LayerNorm(nn.Module):
         - 분산은 unbiased=False (편향 분산)를 씁니다. nn.LayerNorm과 수치를 맞추기 위함입니다.
         - `return x`로 두면 shape 테스트는 통과하지만 평균/표준편차 테스트에서 잡힙니다.
         """
-        raise NotImplementedError("LayerNorm.forward를 구현하세요.")
+        # Day 6
+        mean = x.mean(dim=-1, keepdim=True)  # 마지막 차원(feature)의 평균
+        var = x.var(dim=-1, keepdim=True, unbiased=False)  # 마지막 차원의 편향 분산 (n으로 나눔)
+        return self.scale * (x - mean) / torch.sqrt(var + self.eps) + self.shift  # 정규화 후 학습 가능한 scale/shift 적용
 
 
 class GELU(nn.Module):
@@ -57,7 +60,12 @@ class FeedForward(nn.Module):
         #
         # 각 token 벡터를 독립적으로 4배 크기로 확장하고, 비선형 변환한 뒤, 원래 크기로 줄입니다.
         # 활성화 함수를 빼면 두 Linear가 하나의 선형 변환이 되어 비선형성 테스트에서 잡힙니다.
-        raise NotImplementedError("FeedForward.__init__에서 self.layers를 정의하세요.")
+        # Day 6
+        self.layers = nn.Sequential(  # 아래 층을 순서대로 실행
+            nn.Linear(cfg["emb_dim"], 4 * cfg["emb_dim"]),  # 차원을 4배로 확장
+            GELU(),  # 비선형 활성화 함수
+            nn.Linear(4 * cfg["emb_dim"], cfg["emb_dim"]),  # 원래 차원으로 축소
+        )
 
     def forward(self, x):
         return self.layers(x)
@@ -85,7 +93,14 @@ class TransformerBlock(nn.Module):
         각 경로에 들어가기 직전의 x를 shortcut으로 보관했다가 마지막에 더합니다.
         shortcut을 빼도 shape 테스트는 통과하지만 residual 테스트에서 잡힙니다.
         """
-        raise NotImplementedError("TransformerBlock.forward를 구현하세요.")
+        # Day 6
+        shortcut = x  # attention 경로에 들어가기 전 입력 보관
+        x = self.drop_shortcut(self.att(self.norm1(x)))  # 정규화 -> attention -> dropout
+        x = x + shortcut  # 보관한 입력을 더함 (residual 연결)
+        shortcut = x  # FFN 경로에 들어가기 전 입력 보관
+        x = self.drop_shortcut(self.ff(self.norm2(x)))  # 정규화 -> FeedForward -> dropout
+        x = x + shortcut  # 보관한 입력을 더함 (residual 연결)
+        return x  # 입력과 같은 shape (B, T, emb_dim)
 
 
 class GPTModel(nn.Module):
@@ -111,7 +126,14 @@ class GPTModel(nn.Module):
         - 위치 인덱스는 0..T-1입니다. 입력과 같은 device에 만들어야 GPU에서 오류가 나지 않습니다.
         - logits는 softmax 전 점수입니다. loss는 train.py의 calc_loss_batch에서 계산합니다.
         """
-        raise NotImplementedError("GPTModel.forward를 구현하세요.")
+        # Day 7
+        B, T = in_idx.shape  # batch 크기와 token 수
+        tok_embeds = self.tok_emb(in_idx)  # token embedding (B, T, C)
+        pos_embeds = self.pos_emb(torch.arange(T, device=in_idx.device))  # 위치 0..T-1의 position embedding (T, C)
+        x = self.drop_emb(tok_embeds + pos_embeds)  # 브로드캐스팅으로 더한 뒤 dropout (B, T, C)
+        x = self.trf_blocks(x)  # TransformerBlock들을 차례로 통과 (B, T, C)
+        x = self.final_norm(x)  # 마지막 LayerNorm (B, T, C)
+        return self.out_head(x)  # vocabulary 크기의 점수 logits (B, T, vocab_size)
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
@@ -130,4 +152,12 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
     생성 중에는 gradient가 필요 없으므로 torch.no_grad()로 감쌉니다.
     temperature/top-k를 붙인 확장판은 train.py의 generate()로 제공됩니다.
     """
-    raise NotImplementedError("generate_text_simple을 구현하세요.")
+    # Day 7
+    for _ in range(max_new_tokens):  # 새 token 수만큼 반복
+        idx_cond = idx[:, -context_size:]  # 뒤쪽 context_size개만 사용 (context window 초과 방지)
+        with torch.no_grad():  # 생성 중에는 gradient 계산 안 함
+            logits = model(idx_cond)  # 모델 출력 (B, T, vocab_size)
+        logits = logits[:, -1, :]  # 마지막 위치의 logits만 사용 (B, vocab_size)
+        idx_next = torch.argmax(logits, dim=-1, keepdim=True)  # 점수가 가장 높은 token 선택 (B, 1)
+        idx = torch.cat((idx, idx_next), dim=1)  # idx 뒤에 이어 붙임 (B, T+1)
+    return idx  # (B, T + max_new_tokens)
