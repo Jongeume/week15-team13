@@ -9,15 +9,6 @@
 
 ---
 
-## 0. 도입 — 이 주제를 고른 이유
-
-![이 주제를 고른 이유](docs/images/intro-flow.svg)
-
-- 이 발표는 직접 구현한 Day 4~5의 Attention을 기준으로 한다.
-- FlashAttention은 구현하지 않았고, "이 방향으로 바꿨다면 무엇이 달라졌을까"를 분석한다.
-
----
-
 ## 1. 전체 흐름
 
 ![전체 흐름](docs/images/forward-flow.svg)
