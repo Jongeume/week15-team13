@@ -2295,12 +2295,45 @@ return idx
 - tiny-batch overfit : 같은 작은 batch 를 반복 학습해 일부러 과적합 → loss 가 줄면 순전파 ~ 갱신이 연결됨. 일반화는 모름
 - 일반화 성능 : 학습하지 않은 데이터에 대한 예측 능력
 
-### 아직 확인하지 않은 것
+### Smoke 실행 결과 (12-09 17:28, 노트북 셀 출력)
 
-- 실제 초기 loss 측정값과 ln V 비교
-- tiny-batch overfit 의 실제 loss 곡선
-- Smoke 학습 실행 결과
-- `model.eval()` / `model.train()` 차이, `optimizer.zero_grad() → backward() → step()` 를 코드에서 직접 찾아 설명하기 (요구사항에 있음)
+> 원본 : W15 메모 12-09 17:28 칸. 아래 수치는 실제 출력값이다.
+
+| 항목 | 실제 출력 | 읽는 법 |
+|---|---|---|
+| 테스트 | 28 passed in 9.37s | Day 1~7 selfcheck 전체 통과 |
+| text → logits | ids (2, 8) → tok_emb (2, 8, 64) + pos_emb (8, 64) → blocks ×2 (2, 8, 64) → final_norm (2, 8, 64) → logits (2, 8, 300) | pos_emb 는 배치 차원 없이 브로드캐스트로 더해진다 |
+| 파라미터 수 | 140,160 (0.14M) | vocab 300 · ctx 32 · emb 64 · heads 4 · layers 2 · drop 0.0 · qkv_bias False |
+| 검증 1 학습 전 loss | 5.879, ln(300) = 5.704 | ln V 근처 → 초기 예측이 균등 분포에 가깝다 |
+| 검증 2 tiny-batch overfit | 5.718 → 0.0134 (step 50) → 0.0063 (100) → 0.0041 (150) → 0.0030 | 초기의 30% 이하 → 계산 그래프가 끝까지 연결됐다 |
+| 검증 3 Smoke end-to-end | train 270 sample · 67 steps/epoch · val 55 sample. Train 5.750 → 4.825 → 4.483 → 4.556, Val 5.802 → 4.879 → 4.498 → 4.434 | 1 epoch 안에서 train · val 이 함께 내려간다 |
+| 검증 4 greedy 생성 | 길이 4 → 44, "이 영화는" 뒤가 � 로 깨짐 | 아래 "생성 결과가 깨진 이유" |
+
+**생성 결과가 깨진 이유 (Claude Code 해석, 직접 확인은 안 함)**
+- vocab 300 의 byte-level BPE 는 한글 한 글자(UTF-8 3바이트)를 바이트 단위 토큰으로 나눈다
+- 1 epoch 만 학습한 모델은 3바이트를 올바른 순서로 이어 내지 못한다
+- 완성되지 않은 바이트 조합은 디코딩할 때 � 로 바뀐다
+- 그래서 Smoke 에서는 문장 품질이 아니라 "끝까지 실행되고 loss 가 내려가는가" 만 본다
+
+### 내 말로 한 줄 (Smoke)
+
+#### Q1. `optimizer.zero_grad()` → `loss.backward()` → `optimizer.step()` 순서인 이유는?
+
+> [!NOTE]
+> **핵심 답변**
+> - PyTorch 는 gradient 를 `.grad` 에 더해 쌓기 때문에 먼저 0 으로 비우고, 현재 배치의 loss 로 gradient 를 계산한 뒤, 그 gradient 로 파라미터를 갱신한다.
+
+- 꼬리질문 : `zero_grad()` 를 빼면? → 이전 배치의 gradient 가 더해진 값으로 갱신되어 의도보다 큰 · 엉뚱한 방향으로 움직인다.
+
+#### Q2. 평가 때 `model.eval()` 과 `torch.no_grad()` 를 쓰고 끝나면 `model.train()` 으로 돌아가는 이유는?
+
+> [!NOTE]
+> **핵심 답변**
+> - `model.eval()` 은 Dropout 같은 학습 전용 동작을 끄고, `torch.no_grad()` 는 평가에서 쓰지 않을 gradient 용 계산 그래프를 만들지 않아 메모리 · 시간을 아낀다. 평가가 끝나면 `model.train()` 으로 학습 전용 동작을 되돌린다.
+
+- 꼬리질문 : "불필요한 gradient" 란? → 평가에서는 `backward()` 를 부르지 않으므로, 그래프를 기록해 둬도 쓰이지 않는다는 뜻이다.
+	- 메모에는 "이전 파라미터 기준으로 계산한 gradient" 라고 적었는데, 이것은 Q1 의 `zero_grad()` 가 비우는 대상이다. `no_grad()` 는 이미 있는 gradient 를 지우는 것이 아니라, 새로 기록하지 않는 것이다.
+- 꼬리질문 : `no_grad()` 를 빼면 결과가 달라지나? → loss 값은 같다. 메모리만 더 쓴다. 반면 `eval()` 을 빼면 Dropout 이 켜져 값이 달라진다 (이번 설정은 drop_rate 0.0 이라 차이가 안 보인다).
 
 ### 코드 없이 답할 질문
 
@@ -2410,3 +2443,264 @@ return idx
 
 - [ ] Smoke 실행 (노트북 Day 7)
 - [ ] Day 8 감성 분류 · Light 실행
+
+## Day 8 - 2026-12-10 — 감성 분류
+
+- 책 : 6.1~6.3, 6.5~6.7 (읽지 않음 — 코드 · selfcheck 중심 학습, 공통학습지침 Phase 0)
+- 확인 : `python tools/selfcheck.py --day 8`
+- 근거 : Light 사전 학습 출력 (12-09 채팅 붙여넣기) · 12-10 Claude Code 실행 기록 (개인 옵시디언 볼트)
+
+> [!NOTE]
+> **1분 복습**
+> 1. 분류 모델로 바꾸기 : 전부 얼리기 → out_head = Linear(emb_dim, 2) → 마지막 블록 · final_norm 다시 풀기. 순서가 바뀌면 새 head 도 언다
+> 2. 마지막 유효 위치 : `(input != pad).sum(dim=1) - 1` 을 0 이상으로 → 샘플 번호와 짝지어 `logits[arange(B), last]` → (B, 2)
+> 3. causal 이라 문장 전체를 본 위치는 마지막 유효 token 하나. `[:, -1, :]` 는 pad 위치를 읽어 pad 길이에 따라 결과가 바뀐다
+
+### 오늘 직접 구현한 것
+
+> [!NOTE]
+> 구현 주체
+> Day 8 TODO 두 개는 **사용자가 아니라 Claude Code 가 작성**했다 (12-09 사용자 요청 "아니 너가 직접쳐줘"). 공통학습지침 4장 "TODO 함수 전체 구현 코드 생성" 제한을 사용자 요청으로 예외 처리했다.
+> 순서 : Claude Code 가 단계 주석(구현 지원 정보)을 먼저 달고 → 사용자 요청으로 그 주석 아래에 코드를 채움.
+> 제출 코드(main)는 팀원(조은아) 구현이다. 위치 계산 방식이 다르다 — 팀원 : `torch.where(pad 아님, 위치, 0).max(dim=1)`, 내 브랜치 : 개수 − 1 을 `clamp(min=0)`.
+
+- [x] `prepare_for_classification` (Claude Code)
+- [x] `last_token_logits` (Claude Code)
+- [x] Light 사전 학습 (사용자, 노트북, 12-09)
+- [x] Smoke · Light 분류 실행 (Claude Code, 12-10)
+- [ ] Basic — 실행하지 않음 (`RUN_BASIC = False`)
+
+### 테스트 결과
+
+> 12-10 Claude Code 가 main 코드 (`8374fbe`) 를 임시 worktree 에 꺼내 실행했다.
+
+| 명령 | 결과 |
+|---|---|
+| `pytest tests/test_finetune.py -v` | 11 passed in 5.82s |
+| `python tools/selfcheck.py --day 8` | 11 passed in 3.06s |
+| `python tools/selfcheck.py --all` | 84 passed in 10.71s |
+
+- 내 브랜치 (`jongeume`, Claude Code 구현) 에서도 `pytest tests/test_finetune.py` 11 passed (12-09)
+
+### 실행 결과 (실제 출력)
+
+#### Light 사전 학습 (사용자 실행, 12-09)
+
+- 설정 : vocab 1000 · context 64 · emb 128 · head 4 · 블록 2 · drop 0.1 · 5 epoch
+- encode 23.3초, train 1,282 개 / val 128 개 sample, 파라미터 660,224, 160 steps/epoch, 총 58초
+
+| step | Train | Val |
+|---|---|---|
+| 0 | 7.058 | 7.064 |
+| 100 | 6.249 | 6.307 |
+| 300 | 6.199 | 6.239 |
+| 500 | 5.858 | 5.996 |
+| 700 | 5.440 | 5.633 |
+
+- 처음 loss 7.058 ≈ ln 1000 = 6.908 → 처음 예측이 고르게 퍼져 있다
+- train · val 이 함께 내려가고 차이 0.19 → 과적합 아님, 마지막까지 내려가는 중이라 학습이 덜 끝남
+- 생성 : Ep 1~2 "이는이는…" 반복 → Ep 4 "ㅋㅋ 정말 … 99999" 리뷰 말투 → Ep 5 "이영화가 있는 이야기" 단어 조합
+
+#### Smoke backbone 분류 (Claude Code 실행, 12-10)
+
+- 조건 : `data/smoke_ckpt.pth`, train 2000 · val 500 리뷰, 2 epoch, lr 5e-4, max_length 32, CPU, 8초
+- 학습 parameter 50,050 / 전체 121,090
+
+| | Ep 1 | Ep 2 |
+|---|---|---|
+| 마지막 loss (Train / Val) | 0.705 / 0.713 | 0.691 / 0.699 |
+| 정확도 (Train / Val) | 48.75% / 49.69% | 55.00% / 49.69% |
+
+- loss 가 ln 2 = 0.693 근처에서 머문다 → 거의 찍기 수준. Smoke 는 loop 가 끝까지 도는지만 본다
+- padding 비교 : 마지막 non-pad 위치 = **True**, 교재의 `[:, -1, :]` = **False**
+
+#### Light backbone 분류 (Claude Code 실행, 12-10)
+
+- 조건 : `data/light_ckpt.pth`, train 4000 · val 800 리뷰, 3 epoch, lr 5e-4, max_length 64, CPU, 101초
+- 학습 parameter 198,402 / 전체 532,482
+
+| | Ep 1 | Ep 2 | Ep 3 |
+|---|---|---|---|
+| 마지막 loss (Train / Val) | 0.701 / 0.699 | 0.657 / 0.731 | 0.480 / 0.712 |
+| 정확도 (Train / Val) | 60.00% / 53.75% | 62.50% / 56.56% | 67.50% / 56.25% |
+
+- 예측 예시 5개 중 4개 정답 (Smoke 는 2개)
+- train loss 는 0.80 → 0.48 로 내려가지만 val loss 는 0.69~0.73 에서 머문다 → 학습 데이터에 맞춰지기 시작, 일반화는 약함
+- 정확도는 `eval_iter = 5` 배치만 센 값이다 (train 80 개, val 최대 320 개). 전체 val 정확도가 아니다
+
+### 오늘 확인한 shape와 수식
+
+| 연산 | 입력 shape | 출력 shape |
+|---|---|---|
+| 분류 모델 forward | (B, T) | (B, T, 2) |
+| pad 아닌 칸 표시 | (B, T) | (B, T) bool |
+| 유효 개수 → 마지막 위치 | (B, T) | (B,) |
+| 샘플마다 고르기 | (B, T, 2), (B,) | (B, 2) |
+| 분류 loss | (B, 2), label (B,) | () |
+
+**작은 예시 손계산**
+
+```text
+x = [[5,6,7,0], [8,9,0,0], [0,0,0,0]]
+개수 = [3, 2, 0] → −1 → [2, 1, −1] → 0 이상 → [2, 1, 0]
+결과 = [logits[0,2], logits[1,1], logits[2,0]]   (3, 2)
+```
+
+**반드시 성립해야 하는 조건**
+
+- 학습 가능한 모듈 = 마지막 블록 · final_norm · out_head 뿐, `tok_emb` 에는 grad 가 없다
+- pad 개수만 다른 같은 문장 → 같은 결과
+- 전부 pad 인 샘플은 위치 0
+
+### 막힌 지점과 해결 과정
+
+| # | 막힌 것 | 원인 | 해결 |
+|---|---|---|---|
+| 1 | Light 분류 셀에서 `NameError: load_checkpoint` | Day 8 준비 셀 (`from torch.utils.data import DataLoader …`) 을 건너뜀 | 준비 셀을 먼저 실행 (Light 사전 학습은 다시 돌리지 않음, `data/light_ckpt.pth` 가 남아 있음) |
+
+<details>
+<summary><b>1. NameError: load_checkpoint</b></summary>
+
+**증상** : `load_checkpoint(light_backbone, None, 'data/light_ckpt.pth', DEVICE)` → `NameError: name 'load_checkpoint' is not defined`
+
+**원인** : `from train import load_checkpoint` 는 Day 8 준비 셀에 있다. 노트북은 셀을 건너뛰면 그 안의 import · 함수 정의가 없다
+
+**해결** : 준비 셀 → Smoke 분류 셀 → Light 분류 셀 순서로 실행
+
+**다음 단서** : NameError 가 나면 그 이름이 정의된 셀을 먼저 찾는다
+
+**근거** : 12-09 채팅 붙여넣기
+
+</details>
+
+### 참고 기록
+
+| 출처 | 무엇을 참고했는가 | 먼저 시도한 것 | 직접 검증한 방법 |
+|---|---|---|---|
+| Claude Code | Day 8 개념 노트, 단계 주석, TODO 구현 | 기록 없음 | `pytest tests/test_finetune.py` 11 passed |
+| Claude Code | Smoke · Light 분류 실행 | — | 노트북 Day 8 셀과 같은 코드를 스크립트로 실행 (위 출력) |
+
+- 힌트 (`HINTS.md`) : 기록 없음
+
+### 코드 없이 답할 질문
+
+> [!NOTE]
+> 작성 주체
+> 아래 답은 사용자 요청 (12-10 "Day8 로 self check 답안도 채워넣어줘") 으로 **Claude Code 가 작성**했다. 사용자가 독립적으로 설명한 기록이 아니다. Day 5~7 로그의 답과 Day 8 실행 결과를 참고했다.
+
+#### Q1. 문장 분류에서 마지막 non-pad token을 사용하는 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - GPT 는 Causal 구조라 각 위치가 자기와 앞 토큰만 보므로, 문장 전체의 정보가 반영된 유일한 위치는 마지막 유효(non-pad) 토큰이다.
+> - padding 위치의 출력은 의미 없는 pad 토큰까지 반영한 표현이라 pad 개수에 따라 달라지므로 사용하지 않는다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 앞쪽 위치의 출력은 왜 쓰지 않는가? (동작 원리)**
+	- Causal Mask 때문에 위치 i 는 토큰 0 ~ i 만 참고한다.
+	- 따라서 앞쪽 위치의 출력은 문장의 앞부분만 반영한 문맥 벡터이다.
+
+- **② 교재의 `[:, -1, :]` 는 왜 이 과제에서 틀리는가? (원인)**
+	- 짧은 리뷰는 오른쪽이 pad 로 채워져 있어 마지막 위치가 pad 토큰 자리이다.
+	- 같은 문장이라도 pad 개수가 달라지면 그 위치가 본 토큰이 달라져 결과가 바뀐다.
+
+- **③ 마지막 유효 위치는 어떻게 구하는가? (동작 원리)**
+	- pad 가 오른쪽에만 붙으므로 pad 가 아닌 토큰 개수에서 1 을 빼면 마지막 유효 위치이다.
+	- 모든 토큰이 pad 인 샘플은 −1 이 되므로 0 으로 올린다. −1 을 그대로 쓰면 Python 인덱싱이 맨 끝 pad 위치를 읽는다.
+	- 샘플 번호와 위치를 짝지어 골라 (B, 2) 를 만든다.
+
+- **④ 실제로 확인했는가? (예시)**
+	- 같은 문장 "정말 재미있는 영화" 에 pad 2 개와 8 개를 붙여 비교했다.
+	- 마지막 non-pad 위치는 결과가 같았고 (True), `[:, -1, :]` 는 달랐다 (False).
+
+</details>
+
+<details>
+<summary><b>연결</b></summary>
+
+- Day 5 : Causal Mask 가 미래 위치를 가리기 때문에 "마지막 위치 = 문장 전체를 본 위치" 가 성립한다.
+- Day 7 : 생성도 마지막 위치의 logits 만 쓴다. 생성은 pad 가 없어서 `[:, -1, :]` 로 충분하다.
+
+</details>
+
+#### Q2. out_head를 분류용 Linear로 바꾼 뒤 일부 층만 학습하는 이유는 무엇인가?
+
+> [!NOTE]
+> **핵심 답변**
+> - 사전 학습의 `out_head` 는 어휘 크기(V)만큼 다음 토큰 점수를 내므로, class 개수(2)만큼 점수를 내는 Linear 로 교체해야 감성 분류의 출력이 된다.
+> - 일부 층만 학습하는 이유는 사전 학습으로 얻은 일반 언어 표현은 보존하고, 출력에 가까운 마지막 블록 · `final_norm` · 새 `out_head` 만 분류 과제에 맞게 조정하기 위해서이다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 모든 층을 다시 학습하지 않는 이유는? (원인)**
+	- 분류 데이터는 사전 학습 데이터보다 적다.
+	- ⚠️ 모든 층을 학습하면 적은 데이터에 과적합되거나 사전 학습한 표현이 손상될 수 있다.
+	- 학습할 parameter 가 줄어 계산량도 줄어든다.
+
+- **② 새 `out_head` 만 학습하면 안 되는가? (한계)**
+	- `out_head` 만 학습하면 문맥 벡터 자체는 그대로라 분류에 맞는 표현으로 조정되지 않는다.
+	- 그래서 출력에 가장 가까운 마지막 블록과 `final_norm` 도 함께 학습한다.
+
+- **③ 얼리기와 교체의 순서가 왜 중요한가? (동작 원리)**
+	- 새로 만든 Linear 는 기본적으로 학습 가능하다.
+	- 교체를 먼저 하고 전체를 얼리면 새 `out_head` 까지 얼어 학습되지 않는다.
+
+- **④ 실제로 얼마나 학습하는가? (예시)**
+	- Smoke : 학습 parameter 50,050 / 전체 121,090 (41.3%)
+	- Light : 학습 parameter 198,402 / 전체 532,482 (37.3%)
+	- 새 `out_head` 는 emb_dim × 2 + bias 2 개이다 (Smoke 130 개).
+
+</details>
+
+<details>
+<summary><b>Trade-off</b></summary>
+
+- 더 많은 층을 풀면 분류에 맞출 자유도가 커지지만 과적합 가능성과 계산량도 커진다.
+- Light 분류에서 train loss 는 0.80 → 0.48 로 내려갔지만 val loss 는 0.69 ~ 0.73 에 머물렀다. 원인 (backbone 사전 학습 부족인지, 학습 층 범위인지) 은 확인하지 않았다.
+
+</details>
+
+#### Q3. 사전 학습 loss와 감성 분류 loss의 목적은 어떻게 다른가?
+
+> [!NOTE]
+> **핵심 답변**
+> - 사전 학습 loss 는 모든 위치에서 다음 토큰을 맞히게 하여 레이블 없는 텍스트로 일반적인 언어 표현을 학습시키는 것이 목적이다.
+> - 감성 분류 loss 는 리뷰마다 하나의 label(부정 · 긍정)을 맞히게 하여 학습된 표현을 특정 과제의 결정에 맞추는 것이 목적이다.
+
+<details>
+<summary><b>꼬리질문</b></summary>
+
+- **① 두 loss 는 다른 함수인가? (정체성)**
+	- 둘 다 Cross-Entropy 이다.
+	- 입력 shape 가 다르다. 사전 학습은 (B·T, V) 와 (B·T,), 분류는 (B, 2) 와 (B,) 이다.
+
+- **② 정답은 각각 어디서 오는가? (동작 원리)**
+	- 사전 학습의 정답은 원문을 한 칸 민 다음 토큰이다. 사람이 단 레이블이 필요 없다.
+	- 분류의 정답은 리뷰마다 사람이 단 label 이다.
+
+- **③ 리뷰 하나에서 계산하는 loss 는 몇 개인가? (동작 원리)**
+	- 사전 학습은 토큰 위치마다 하나씩 T 개를 계산해 평균낸다.
+	- 분류는 마지막 non-pad 위치 하나에서 한 개만 계산한다.
+
+- **④ 학습 전 loss 의 기준은 각각 얼마인가? (예시)**
+	- 사전 학습은 ln V 이다 (Light : ln 1000 = 6.91, 실제 7.058).
+	- 분류는 class 2 개라 ln 2 ≈ 0.693 이다 (Smoke 분류 실제 0.700 → 0.691, 기준 근처에 머무름).
+
+</details>
+
+<details>
+<summary><b>연결</b></summary>
+
+- Day 1 : 사전 학습 → 미세 튜닝의 2 단계 중 미세 튜닝이 감성 분류 loss 이다.
+- Day 7 : `train.calc_loss_batch` 와 `finetune.calc_loss_batch` 는 이름만 같고 펼치는 방식과 정답이 다르다.
+
+</details>
+
+### 다음 학습 항목
+
+- [ ] Claude Code 가 쓴 selfcheck 답 3개를 코드 없이 내 말로 다시 설명하기
+- [ ] 전체 val 로 정확도 다시 재기 (`calc_accuracy_loader(num_batches=None)`)
+- [ ] Basic (여건이 되면)
