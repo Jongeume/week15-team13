@@ -29,7 +29,11 @@ def get_pair_counts(ids: list[int]) -> dict[tuple[int, int], int]:
 
     힌트: zip(ids, ids[1:])를 쓰면 인접 쌍을 순회할 수 있습니다.
     """
-    raise NotImplementedError("get_pair_counts를 구현하세요.")
+    # Day 2
+    counts: dict[tuple[int, int], int] = {}     # 빈 딕셔너리 counts 생성
+    for pair in zip(ids, ids[1:]):              # 인접한 두 요소를 묶음
+        counts[pair] = counts.get(pair, 0) + 1  # pair를 키로 사용하여 기존 값에 1을 더함 (없으면 0부터 시작)
+    return counts                               # counts 딕셔너리 반환                       
 
 
 def merge_pair(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
@@ -45,7 +49,17 @@ def merge_pair(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
     - 왼쪽부터 훑으면서 매칭되면 두 칸을 건너뜁니다. 겹쳐서 치환하면 안 됩니다.
     - 입력 리스트를 제자리에서 수정하지 말고 새 리스트를 반환하세요.
     """
-    raise NotImplementedError("merge_pair를 구현하세요.")
+    # Day 2
+    out: list[int] = [] # 빈 리스트 out 생성
+    i = 0   # i를 0으로 초기화
+    while i < len(ids): # i가 ids의 길이보다 작은 동안 반복
+        if i < len(ids) - 1 and (ids[i], ids[i + 1]) == pair:   # 만약 i가 마지막 요소의 위치보다 작고 현재 요소와 다음 요소의 조합이 pair와 같다면
+            out.append(new_id)  # out에 new_id 추가
+            i += 2  # i를 2 증가
+        else:    # 그렇지 않으면                                            
+            out.append(ids[i])  # out에 현재 요소 추가
+            i += 1  # i를 1 증가
+    return out  # out 반환
 
 
 class BPETokenizer:
@@ -96,7 +110,19 @@ class BPETokenizer:
         self._init_special_tokens()
         ids = [b + BYTE_OFFSET for b in corpus.encode("utf-8")]
         while len(self.id_to_token) < self.vocab_size:
-            raise NotImplementedError("BPETokenizer.train의 병합 루프를 구현하세요.")
+            # Day 2
+            counts = get_pair_counts(ids)  # 현재 ids의 인접 pair 빈도 계산
+            if not counts:  # pair가 하나도 없으면
+                break  # 반복 중단
+            best = max(counts, key=lambda p: (counts[p], -p[0], -p[1]))  # 빈도가 가장 높은 pair 선택 (동률이면 ID가 작은 pair)
+            if counts[best] < 2:  # 가장 높은 빈도가 2 미만이면
+                break  # 반복 중단
+            new_id = len(self.id_to_token)  # 새 ID는 현재 vocabulary 크기 (260, 261, ...)
+            new_bytes = self.id_to_token[best[0]] + self.id_to_token[best[1]]  # 두 token의 bytes를 이어 붙임
+            self.id_to_token[new_id] = new_bytes  # ID -> bytes 등록
+            self.token_to_id[new_bytes] = new_id  # bytes -> ID 등록
+            self.merges.append(best)  # 병합 순서 기록
+            ids = merge_pair(ids, best, new_id)  # ids에서 best pair를 new_id로 병합
         return self
 
     def save(self, path):

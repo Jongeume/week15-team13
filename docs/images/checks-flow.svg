@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 332" width="560" height="332" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="560" height="332" rx="14" fill="#ffffff"/>
+  <rect x="20" y="20" width="520" height="292" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2"/>
+  <text x="280.0" y="52" text-anchor="middle" font-size="20" font-weight="700" fill="#1e293b">마스킹 비교에서 짚을 것</text>
+  <rect x="50" y="72" width="460" height="52" rx="4" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text x="280.0" y="104.0" text-anchor="middle" font-size="18" fill="#3b0764">3.1  -∞ · 왜 0이 아닌가</text>
+  <rect x="50" y="150" width="460" height="52" rx="4" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text x="280.0" y="182.0" text-anchor="middle" font-size="18" fill="#3b0764">3.2  True의 의미 · API마다 반대</text>
+  <rect x="50" y="228" width="460" height="52" rx="4" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text x="280.0" y="260.0" text-anchor="middle" font-size="18" fill="#3b0764">3.3  nan · 행 전체가 가려지면</text>
+  <line x1="280.0" y1="124" x2="280.0" y2="148" stroke="#475569" stroke-width="2.5" marker-end="url(#ah)"/>
+  <line x1="280.0" y1="202" x2="280.0" y2="226" stroke="#475569" stroke-width="2.5" marker-end="url(#ah)"/>
+</svg>
