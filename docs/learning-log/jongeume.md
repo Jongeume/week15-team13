@@ -2484,6 +2484,11 @@ return idx
 
 ### 실행 결과 (실제 출력)
 
+> [!NOTE]
+> 노트북 실행 (12-10, Claude Code)
+> main 코드로 `gpt-lab.ipynb` Day 8 셀 (테스트 · 준비 · Smoke 분류 · Light 사전 학습 · Light 분류 · Basic · selfcheck) 을 차례로 실행해 출력을 노트북에 저장했다.
+> Light 사전 학습 loss 와 생성 문장은 12-09 사용자 실행과 똑같이 재현됐다 (seed 42). 걸린 시간만 다르다 (encode 31.9초, 학습 66초).
+
 #### Light 사전 학습 (사용자 실행, 12-09)
 
 - 설정 : vocab 1000 · context 64 · emb 128 · head 4 · 블록 2 · drop 0.1 · 5 epoch
